@@ -247,6 +247,11 @@ export default function DashboardPage() {
   const testBaseSeqRef = useRef<number | null>(null);  // SEQ TX tepat sebelum slot 1
   const testScannedRef = useRef(0);                    // slot terakhir yang sudah dilewati
   const lastSeqRef = useRef<number | null>(null);      // SEQ terakhir yang masuk (jangkar jendela)
+  // Unduh CSV otomatis sekali saat jendela 50 slot tutup normal.
+  const autoExportRef = useRef(false);
+  // true = jendela tutup karena slot 50 selesai (bukan karena TX reboot), jadi
+  // rekapnya wajib 50 baris dan loss dibagi 50 — bukan dibagi slot yang datang.
+  const testWindowFullRef = useRef(false);
 
   const applyPayload = useCallback((p: LadetPayload) => {
     // ── Deteksi reboot RX dari nomor boot di payload ──
@@ -315,12 +320,70 @@ export default function DashboardPage() {
       const base = testBaseSeqRef.current;
       const slot = p.packet_id - base;                 // 1..TEST_TARGET
 
-      const finishTest = (msg: string) => {
+      // `complete` = jendela benar-benar tutup pada slot 50, bukan karena TX
+      // reboot. Hanya jendela lengkap yang diunduh otomatis dan dibagi 50.
+      const finishTest = (msg: string, complete = false) => {
         testActiveRef.current = false;
         setTestActive(false);
         testDoneRef.current = true;
         setTestDone(true);
+        testWindowFullRef.current = complete;
+        if (complete) autoExportRef.current = true;
         if (msg) setTestMsg(msg);
+      };
+
+      // Tabel & grafik = SATU BARIS PER SLOT. Slot kosong tampil kosong (bukan
+      // dihapus/digeser), persis seperti tabel skripsi: nomor paket tetap 1..50.
+      const emptyRow = (slotNo: number): ExportRow => ({
+        id: 0, created_at: '', node_id: p.node_id,
+        soil_saturation: 0, vibration_freq: 0, tilt_angle: 0,
+        rssi: 0, snr: 0, delay_ms: 0, packet_id: slotNo, is_received: false,
+        status_level: 'aman',
+        spreading_factor: p.spreading_factor, distance_m: p.distance_m,
+        tx_seq: base + slotNo,
+      });
+
+      // Rekap slot 1..scanned → tabel, grafik, ringkasan. Dipakai saat merekam
+      // DAN saat jendela ditutup oleh paket ke-51 (slot 50 hilang).
+      // currentSlot = slot yang paketnya baru tiba (delay tidak wajar → kosongkan).
+      const renderWindow = (scanned: number, currentSlot: number) => {
+        const slots = testSlotsRef.current;
+        testScannedRef.current = scanned;
+
+        // Ringkasan memakai slot yang SUDAH dilewati — slot yang belum dikirim
+        // tidak boleh dihitung sebagai paket hilang. Di slot ke-50 nilainya
+        // otomatis menjadi: paket hilang / 50.
+        const recv = slots.slice(0, scanned).filter(Boolean).length;
+        const loss = ((scanned - recv) / scanned) * 100;
+        const lossAt = (upto: number) => {
+          const r = slots.slice(0, upto).filter(Boolean).length;
+          return ((upto - r) / upto) * 100;
+        };
+
+        // Array.from (bukan slice) — kalau slot terakhir hilang, panjang array
+        // ref hanya sampai slot terisi terakhir; slice akan memotong baris ke-50.
+        const rows: ExportRow[] = Array.from({ length: scanned },
+          (_, i) => slots[i] ?? emptyRow(i + 1));
+        // Grafik: titik tetap ada untuk SETIAP slot (garis RSSI/SNR/delay putus di
+        // slot hilang lewat nilai kosong, kurva loss tetap naik bertahap). Delay
+        // paket yang sumbernya tidak terukur dikosongkan agar tidak ada lonjakan.
+        const points: ChartPoint[] = rows.map((row, i) => {
+          const l = lossAt(i + 1);
+          if (!row.is_received) {
+            return { time: '', label: `#${i + 1}`, packet_id: i + 1, packet_loss: l };
+          }
+          const pt = pointFromRow(row, l);
+          if (row.packet_id === currentSlot && !delayValid) pt.delay = undefined;
+          return pt;
+        });
+
+        setTestCount(scanned);
+        setTestRecv(recv);
+        setTestLoss(loss);
+        setPacketSent(scanned);
+        setPacketRecv(recv);
+        setTableData(rows);
+        setChartData(points);
       };
 
       // Paket yang SEQ-nya ≤ jangkar = kiriman basi/ulang, bukan bagian jendela →
@@ -334,60 +397,21 @@ export default function DashboardPage() {
         }
         return;
       }
-      // Lewat slot terakhir = jendela tutup. Slot yang tidak pernah datang
-      // (termasuk slot 50 kalau paketnya hilang) tetap kosong.
-      if (slot > TEST_TARGET) { finishTest(''); return; }
+      // Paket ke-51 menutup jendela. Kalau paket slot 50 hilang, jendela TETAP
+      // dihitung 50 slot: baris yang tidak pernah datang dibiarkan kosong,
+      // sehingga loss = hilang / 50 (bukan hilang / 49) dan CSV tetap 50 baris.
+      if (slot > TEST_TARGET) {
+        renderWindow(TEST_TARGET, 0);
+        finishTest('', true);
+        return;
+      }
 
       const slots = testSlotsRef.current;
       if (slots[slot - 1]) return;                     // slot ini sudah terisi
       slots[slot - 1] = buildRow(p, slot);
-      const scanned = Math.min(slot, TEST_TARGET);
-      testScannedRef.current = scanned;
+      renderWindow(Math.min(slot, TEST_TARGET), slot);
 
-      // Ringkasan memakai slot yang SUDAH dilewati — slot yang belum dikirim
-      // tidak boleh dihitung sebagai paket hilang. Di slot ke-50 nilainya
-      // otomatis menjadi: paket hilang / 50.
-      const recv = slots.slice(0, scanned).filter(Boolean).length;
-      const loss = ((scanned - recv) / scanned) * 100;
-      const lossAt = (upto: number) => {
-        const r = slots.slice(0, upto).filter(Boolean).length;
-        return ((upto - r) / upto) * 100;
-      };
-
-      // Tabel & grafik = SATU BARIS PER SLOT. Slot kosong tampil kosong (bukan
-      // dihapus/digeser), persis seperti tabel skripsi: nomor paket tetap 1..50.
-      const emptyRow = (slotNo: number): ExportRow => ({
-        id: 0, created_at: '', node_id: p.node_id,
-        soil_saturation: 0, vibration_freq: 0, tilt_angle: 0,
-        rssi: 0, snr: 0, delay_ms: 0, packet_id: slotNo, is_received: false,
-        status_level: 'aman',
-        spreading_factor: p.spreading_factor, distance_m: p.distance_m,
-        tx_seq: base + slotNo,
-      });
-      const rows: ExportRow[] = slots.slice(0, scanned)
-        .map((row, i) => row ?? emptyRow(i + 1));
-      // Grafik: titik tetap ada untuk SETIAP slot (garis RSSI/SNR/delay putus di
-      // slot hilang lewat nilai kosong, kurva loss tetap naik bertahap). Delay
-      // paket yang sumbernya tidak terukur dikosongkan agar tidak ada lonjakan.
-      const points: ChartPoint[] = rows.map((row, i) => {
-        const l = lossAt(i + 1);
-        if (!row.is_received) {
-          return { time: '', label: `#${i + 1}`, packet_id: i + 1, packet_loss: l };
-        }
-        const pt = pointFromRow(row, l);
-        if (row.packet_id === slot && !delayValid) pt.delay = undefined;
-        return pt;
-      });
-
-      setTestCount(scanned);
-      setTestRecv(recv);
-      setTestLoss(loss);
-      setPacketSent(scanned);
-      setPacketRecv(recv);
-      setTableData(rows);
-      setChartData(points);
-
-      if (slot === TEST_TARGET) finishTest('');
+      if (slot === TEST_TARGET) finishTest('', true);
       return;
     }
 
@@ -597,6 +621,8 @@ export default function DashboardPage() {
     testScannedRef.current = 0;
     testActiveRef.current = true;
     testDoneRef.current = false;
+    testWindowFullRef.current = false;
+    autoExportRef.current = false;
     setTestActive(true);
     setTestDone(false);
     setTestMsg('');
@@ -618,6 +644,8 @@ export default function DashboardPage() {
     testScannedRef.current = 0;
     testActiveRef.current = false;
     testDoneRef.current = false;
+    testWindowFullRef.current = false;
+    autoExportRef.current = false;
     setTestActive(false);
     setTestDone(false);
     setTestMsg('');
@@ -631,7 +659,7 @@ export default function DashboardPage() {
     realtimeRowRef.current = 0;   // kembali ke realtime: nomor mulai dari 1 lagi
   }
 
-  function exportCSV() {
+  const exportCSV = useCallback(() => {
     // Sumber:
     //   - hasil pengujian (50 slot SEQ) kalau ada → CSV skripsi siap olah
     //   - selain itu: arsip semua paket realtime sejak halaman dibuka
@@ -643,8 +671,13 @@ export default function DashboardPage() {
     const testScanned = testScannedRef.current;
     const isTestFile = testActiveRef.current || testDoneRef.current;
     const baseSeq = testBaseSeqRef.current ?? 0;
+    // Jendela pengujian SELALU 50 slot. Kalau paket slot terakhir hilang, jendela
+    // baru tutup oleh paket ke-51 dengan scanned = 49; tanpa padding di sini CSV
+    // hanya berisi 49 baris dan loss-nya terbagi 49 — bukan "hilang / 50" seperti
+    // yang diminta. Padding hanya untuk jendela yang tutup normal.
+    const windowSlots = testWindowFullRef.current ? TEST_TARGET : testScanned;
     const src: ExportRow[] = isTestFile
-      ? testSlots.slice(0, testScanned).map((row, i) => row ?? {
+      ? Array.from({ length: windowSlots }, (_, i) => testSlots[i] ?? {
           id: 0, created_at: '', node_id: '',
           soil_saturation: 0, vibration_freq: 0, tilt_angle: 0,
           rssi: 0, snr: 0, delay_ms: 0, packet_id: i + 1, is_received: false,
@@ -657,7 +690,7 @@ export default function DashboardPage() {
     // 50 transmisi, jadi slot 50 → 50/50 syarat maksimal). Versi realtime tetap
     // memakai selisih SEQ aliran, yang juga tahan TX/RX reboot.
     const recvCount = src.filter(r => r.is_received !== false).length;
-    const windowExpected = isTestFile ? (testScanned || TEST_TARGET) : expectedFromSeq(src);
+    const windowExpected = isTestFile ? (windowSlots || TEST_TARGET) : expectedFromSeq(src);
 
     // Kolom lengkap CSV skripsi (permintaan revisi): acuan & terukur tiap sensor,
     // tanggal & jam TERPISAH (RX terima dan TX kirim) supaya bisa diolah di Excel,
@@ -845,7 +878,16 @@ export default function DashboardPage() {
       download: name,
     });
     a.click();
-  }
+  }, [sf, distanceM, tableData]);
+
+  // Unduh CSV otomatis begitu jendela 50 slot tutup — tanpa perlu klik tombol.
+  // Browser bisa memblokir unduhan otomatis (izin "Download multiple files"),
+  // jadi tombol ⬇ Unduh CSV 50 Paket tetap ada sebagai jalur manual.
+  useEffect(() => {
+    if (!testDone || !autoExportRef.current) return;
+    autoExportRef.current = false;
+    exportCSV();
+  }, [testDone, exportCSV]);
 
   const level = live.level;
   // Loss: saat pengujian → loss jendela 50 paket (gap SEQ di dalam jendela).
@@ -1015,10 +1057,20 @@ export default function DashboardPage() {
             <button
               onClick={exportCSV}
               disabled={testCount === 0}
+              title={testCount === 0
+                ? 'Belum ada paket terekam — tekan Mulai Pengujian dulu'
+                : 'Unduh CSV 50 slot (juga terunduh otomatis saat slot 50 tutup)'}
               className="rounded-xl bg-blue-600 px-3 py-2 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-40">
               ⬇ Unduh CSV 50 Paket
             </button>
           </div>
+
+          {testCount === 0 && (
+            <p className="mt-2 text-[11px] font-medium text-gray-400">
+              Tombol unduh aktif setelah ada paket terekam. CSV juga terunduh
+              otomatis begitu slot 50 tutup.
+            </p>
+          )}
 
           {testDone && !testMsg && (
             <p className="mt-2 text-[11px] font-medium text-green-700">
@@ -1026,6 +1078,8 @@ export default function DashboardPage() {
               ({((testCount - testRecv) / Math.max(1, testCount) * 100).toFixed(1)} % loss).
               CSV-nya berisi satu baris per slot — slot yang hilang tampil kosong di
               nomornya sendiri. Rumus Bab 4: loss = paket hilang / {testCount}.
+              CSV juga terunduh otomatis; kalau browser memblokirnya, tekan
+              ⬇ Unduh CSV 50 Paket.
             </p>
           )}
           {testMsg && (
