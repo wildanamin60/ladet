@@ -52,7 +52,9 @@
 #define LORA_CR           5
 #define LORA_SF           7      // 7 / 9 / 12 sesuai skenario
 #define LORA_SYNC_WORD    0x12
-#define LORA_TX_POWER     4      // AMS1117 tidak kuat di atas ini (brownout)
+#define LORA_TX_POWER     14     // 4 = hemat daya, 14 = skenario skripsi.
+                                 // 14 dBm masih aman di board ini (sudah diuji);
+                                 // kalau AMS1117 kepanasan/brownout, turunkan ke 4.
 
 #define PACKET_INTERVAL   2000UL // jeda antar paket (SF7). SF9/SF12 otomatis
                                  // lebih lambat karena airtime lebih panjang.

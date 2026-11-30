@@ -10,7 +10,7 @@ import type { SF } from '@/components/ScenarioSelector';
 import { formatTimeWIB, calculatePacketLoss } from '@/lib/calculations';
 import { normalizeLevel, soilLevel, vibrationLevel, tiltLevel, applyCalibration } from '@/lib/thresholds';
 import { generateDemoPayload, generateDemoHistory, resetDemoSequence } from '@/lib/demo';
-import { getMqttClient, parsePayload, DEFAULT_MQTT_CONFIG, LADET_TOPICS, CONFIG_STATUS_TOPIC, parseConfigStatus, type ConfigStatus, RX_ONLINE_TOPIC, TX_ONLINE_TOPIC, RX_STATUS_TOPIC, parseRxHealth, type RxHealth } from '@/lib/mqtt';
+import { getMqttClient, parsePayload, DEFAULT_MQTT_CONFIG, LADET_TOPICS, CONFIG_STATUS_TOPIC, parseConfigStatus, type ConfigStatus, RX_ONLINE_TOPIC, TX_ONLINE_TOPIC, RX_STATUS_TOPIC, parseRxHealth, type RxHealth, publishDistance } from '@/lib/mqtt';
 import { insertSensorData } from '@/lib/supabase';
 import type { LadetPayload } from '@/lib/mqtt';
 import type { SensorData } from '@/lib/supabase';
@@ -99,6 +99,8 @@ interface ExportRow extends SensorData {
   delta_g?: number;
   tilt_reference?: number;
   tilt_measured?: number;
+  /** Bandwidth radio (kHz) yang dilaporkan RX untuk paket ini. */
+  bandwidth_khz?: number;
 }
 
 // Satu baris data dari payload RX. packetId = nomor tampilan (1..50 saat
@@ -114,6 +116,7 @@ const buildRow = (pp: LadetPayload, packetId: number): ExportRow => ({
   status_level: pp.level,
   spreading_factor: pp.spreading_factor,
   distance_m: pp.distance_m,
+  bandwidth_khz: pp.bandwidth_khz,
   tx_seq: pp.packet_id,
   tx_time: pp.tx_time,
   tx_rtt_ms: pp.tx_rtt_ms,
@@ -247,6 +250,12 @@ export default function DashboardPage() {
   const testBaseSeqRef = useRef<number | null>(null);  // SEQ TX tepat sebelum slot 1
   const testScannedRef = useRef(0);                    // slot terakhir yang sudah dilewati
   const lastSeqRef = useRef<number | null>(null);      // SEQ terakhir yang masuk (jangkar jendela)
+  // SF/jarak/BW dari paket TERAKHIR yang benar-benar diterima RX. Dipakai
+  // sebagai cadangan saat CSV perlu mengisi slot yang tidak pernah datang,
+  // supaya labelnya tidak jatuh ke konstanta halaman.
+  const lastMetaRef = useRef<{ sf: SF; distance_m: number; bandwidth_khz?: number }>(
+    { sf: 'SF9', distance_m: 100 }
+  );
   // Unduh CSV otomatis sekali saat jendela 50 slot tutup normal.
   const autoExportRef = useRef(false);
   // true = jendela tutup karena slot 50 selesai (bukan karena TX reboot), jadi
@@ -280,6 +289,12 @@ export default function DashboardPage() {
       level: applyCalibration(p.level, p.soil_saturation, p.vibration_freq, p.tilt_angle),
     });
     setLastUpdate(formatTimeWIB(new Date()));
+    // Metadata radio terakhir (untuk pengisian CSV, lihat lastMetaRef).
+    lastMetaRef.current = {
+      sf: p.spreading_factor,
+      distance_m: p.distance_m,
+      bandwidth_khz: p.bandwidth_khz,
+    };
 
     // ── Dedupe: 1 paket LoRa = 1 baris data ──
     // Pakai rx_count dari RX (selalu naik) kalau tersedia, atau bandingkan isi
@@ -340,6 +355,7 @@ export default function DashboardPage() {
         rssi: 0, snr: 0, delay_ms: 0, packet_id: slotNo, is_received: false,
         status_level: 'aman',
         spreading_factor: p.spreading_factor, distance_m: p.distance_m,
+        bandwidth_khz: p.bandwidth_khz,
         tx_seq: base + slotNo,
       });
 
@@ -446,10 +462,13 @@ export default function DashboardPage() {
       setPacketSent(n => n + 1);
       setPacketRecv(n => (p.rssi > -120 ? n + 1 : n));
     }
-    if (!delayValid) return;
+    // Delay tidak wajar: barisnya tetap dimasukkan supaya tabel 50 baris tidak
+    // bolong; hanya nilai delay-nya yang dikosongkan.
+    const point = pointFromRow(row, pl);
+    if (!delayValid) point.delay = undefined;
 
     setChartData(prev => {
-      const next = [...prev, pointFromRow(row, pl)];
+      const next = [...prev, point];
       return next.length > MAX_CHART ? next.slice(-MAX_CHART) : next;
     });
     setTableData(prev => [row, ...prev].slice(0, MAX_CHART));
@@ -676,12 +695,20 @@ export default function DashboardPage() {
     // hanya berisi 49 baris dan loss-nya terbagi 49 — bukan "hilang / 50" seperti
     // yang diminta. Padding hanya untuk jendela yang tutup normal.
     const windowSlots = testWindowFullRef.current ? TEST_TARGET : testScanned;
+    // Metadata untuk slot yang tidak pernah datang diambil dari slot terakhir
+    // yang BENAR-BENAR terisi (SF/jarak/BW hasil ukur RX), bukan konstanta
+    // halaman. Kalau seluruh jendela kosong, pakai paket terakhir yang masuk.
+    const lastFilled = [...testSlots].reverse().find(Boolean);
+    const metaSf   = lastFilled?.spreading_factor ?? lastMetaRef.current.sf;
+    const metaDist = lastFilled?.distance_m ?? lastMetaRef.current.distance_m;
+    const metaBw   = lastFilled?.bandwidth_khz ?? lastMetaRef.current.bandwidth_khz;
     const src: ExportRow[] = isTestFile
       ? Array.from({ length: windowSlots }, (_, i) => testSlots[i] ?? {
           id: 0, created_at: '', node_id: '',
           soil_saturation: 0, vibration_freq: 0, tilt_angle: 0,
           rssi: 0, snr: 0, delay_ms: 0, packet_id: i + 1, is_received: false,
-          status_level: 'aman', spreading_factor: sf, distance_m: distanceM,
+          status_level: 'aman', spreading_factor: metaSf, distance_m: metaDist,
+          bandwidth_khz: metaBw,
           tx_seq: baseSeq + i + 1,
         } as ExportRow)
       : (exportLogRef.current.length > 0 ? exportLogRef.current : tableData as ExportRow[]);
@@ -758,7 +785,7 @@ export default function DashboardPage() {
       'Kelembapan kering th_r (m3/m3)', 'Kelembapan jenuh th_s (m3/m3)',
       'Getaran acuan (g)', 'Getaran terukur (g)', 'Delta getaran (g)',
       'Sudut acuan (deg)', 'Sudut terukur (deg)', 'Delta sudut (deg)',
-      'Status'];
+      'Status', 'BW (kHz)'];
     const rows = src.map((r, i) => {
       const e = r as ExportRow;
       const rxIso = r.created_at ?? '';
@@ -837,6 +864,7 @@ export default function DashboardPage() {
         blank[3] = num(r.distance_m);
         blank[9] = cell(ratio);
         blank[10] = num(lossPct);
+        blank[header.length - 1] = num(r.bandwidth_khz);
         return blank;
       }
       return [num(r.packet_id), num(e.tx_seq ?? r.packet_id), cell(r.spreading_factor), num(r.distance_m),
@@ -848,7 +876,7 @@ export default function DashboardPage() {
         num(e.theta_r), num(e.theta_s),
         num(e.g_initial), num(e.g_measured), num(e.delta_g),
         num(e.tilt_reference), num(e.tilt_measured), num(r.tilt_angle),
-        cell(r.status_level)];
+        cell(r.status_level), num(r.bandwidth_khz)];
     });
 
     // Jaga jumlah kolom seragam: baris yang jumlahnya beda membuat Excel
@@ -878,7 +906,7 @@ export default function DashboardPage() {
       download: name,
     });
     a.click();
-  }, [sf, distanceM, tableData]);
+  }, [tableData]);
 
   // Unduh CSV otomatis begitu jendela 50 slot tutup — tanpa perlu klik tombol.
   // Browser bisa memblokir unduhan otomatis (izin "Download multiple files"),
@@ -939,7 +967,7 @@ export default function DashboardPage() {
                   ⚠️ SEQ TX macet
                 </p>
               )}
-              <p>{live.spreading_factor} · {live.distance_m} m</p>
+              <p>{live.spreading_factor} · {live.bandwidth_khz ? `${live.bandwidth_khz} kHz` : 'BW —'} · {live.distance_m} m</p>
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -972,12 +1000,41 @@ export default function DashboardPage() {
         <section>
           <p className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">C — Konfigurasi Radio</p>
           <div className="rounded-xl border border-gray-200 bg-white px-4 py-3">
-            <p className="text-sm font-semibold text-gray-700">SF7 · 433 MHz · 125 kHz · 4 dBm</p>
-            <p className="mt-1 text-xs text-gray-500">
-              Firmware realtime memakai SF7 tetap dan tidak mendengarkan{' '}
-              <code>ladet/config/*</code>, jadi SF tidak bisa diganti dari sini.
-              Untuk mengubahnya, ubah <code>LORA_SF</code> di kedua firmware lalu upload ulang.
+            {/* Nilai dari paket yang BENAR-BENAR diterima RX (radio.sf / radio.bw),
+                bukan konstanta di halaman ini. */}
+            <p className="text-sm font-semibold text-gray-700">
+              {live.spreading_factor} · 433 MHz
+              {live.bandwidth_khz ? ` · ${live.bandwidth_khz} kHz` : ' · BW belum dilaporkan'}
             </p>
+            <p className="mt-1 text-xs text-gray-500">
+              SF dan bandwidth di-<code>#define</code> di kedua firmware, jadi tidak bisa
+              diganti dari halaman ini. Angka di atas adalah konfigurasi perangkat yang
+              mengirim paket terakhir.
+            </p>
+
+            <p className="mt-3 text-xs font-semibold text-gray-600">Jarak pengujian</p>
+            <div className="mt-1 flex gap-2 flex-wrap">
+              {[100, 300, 700, 1000].map(d => (
+                <button key={d}
+                  disabled={demo || !connected || testActive}
+                  onClick={() => {
+                    const c = mqttRef.current;
+                    if (c?.connected) publishDistance(c, d);
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors disabled:opacity-40
+                    ${live.distance_m === d
+                      ? 'bg-gray-800 text-white border-gray-800'
+                      : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}`}>
+                  {d} m
+                </button>
+              ))}
+            </div>
+            <p className="mt-1 text-[10px] text-gray-400">
+              Dikirim ke RX lewat <code>ladet/config/distance</code>; RX menerapkannya saat
+              kanal sunyi. Jarak aktif yang dilaporkan RX: <b>{live.distance_m} m</b>.
+              {testActive && ' Dikunci selama pengujian 50 paket berjalan.'}
+            </p>
+
             {configStatus?.state && configStatus.state !== 'idle' && (
               <p className="mt-2 text-xs text-amber-700">
                 RX melaporkan status config: {configStatus.state}

@@ -88,12 +88,12 @@ const char* MQTT_TOPIC  = "ladet/data";
 // Kalau TX 500 kHz sedangkan RX 125 kHz, tidak ada paket yang masuk sama sekali.
 #define LORA_BW     500E3
 
-// Daya kirim ACK dari RX. SAMAKAN dengan TX: hardware LADET memakai regulator
-// AMS1117 yang tidak kuat menahan lonjakan arus PA. Di TX, 4 dBm terbukti
-// stabil dan ≥14 dBm menyebabkan BROWNOUT. Default library LoRa = 17 dBm —
-// itu sebabnya RX mati/radio tuli tepat setelah mengirim ACK pertama.
-// ACK hanya beberapa byte dan jaraknya dekat, jadi 4 dBm sudah cukup.
-#define ACK_TX_POWER  4
+// Daya kirim ACK dari RX. Default library LoRa = 17 dBm dan itu yang membuat RX
+// mati/radio tuli tepat setelah mengirim ACK pertama (AMS1117 tidak kuat
+// menahan lonjakan arus PA). Nilai 4 dBm terbukti paling aman; 14 dBm dipakai
+// untuk skenario skripsi dan sudah diuji tidak brownout di board ini.
+// ACK hanya beberapa byte dan jaraknya dekat, jadi daya besar tidak perlu.
+#define ACK_TX_POWER  14
 
 // Batas waktu tunggu TxDone saat RX membalas ACK.
 // WAJIB ADA. Library LoRa (LoRa.cpp: deadline-free) menunggu flag TxDone TANPA
@@ -968,7 +968,7 @@ void recoverLoRa(const char* reason) {
   LoRa.setCodingRate4(5);
   LoRa.setSyncWord(0x12);
   LoRa.enableCrc();
-  LoRa.setTxPower(ACK_TX_POWER);   // ACK hemat arus → tidak memicu brownout
+  LoRa.setTxPower(ACK_TX_POWER);   // lihat ACK_TX_POWER di atas (14 = skenario)
   LoRa.receive();
   radioBadChecks = 0;
   Serial.printf("   ✅ RADIO pulih — SF=%d, siap menerima (OP_MODE=0x%02X)\n",
@@ -1574,7 +1574,7 @@ void setupLoRa() {
   LoRa.setCodingRate4(5);
   LoRa.setSyncWord(0x12);
   LoRa.enableCrc();  // CRC enabled (sama dengan TX)
-  LoRa.setTxPower(ACK_TX_POWER);  // ACK saja — 10 dBm cukup, arus lebih kecil
+  LoRa.setTxPower(ACK_TX_POWER);  // ACK saja — ikut #define ACK_TX_POWER
   
   Serial.println(" ✅");
   Serial.println("   LoRa Configuration:");
@@ -2139,6 +2139,9 @@ void publishToMQTT(SensorData data, int rssi, float snr, unsigned long rxTime, u
   
   JsonObject radio = doc.createNestedObject("radio");
   radio["sf"] = "SF" + String(data.sf);
+  // Bandwidth AKTIF di RX. Dipakai dashboard supaya label "SF / BW" tidak lagi
+  // hardcode 125 kHz — TX dan RX wajib memakai BW yang sama.
+  radio["bw"] = (int)(LORA_BW / 1000);
   radio["rssi"] = rssi;
   radio["snr"] = snr;
   
@@ -2185,13 +2188,15 @@ void publishToMQTT(SensorData data, int rssi, float snr, unsigned long rxTime, u
   test["rx_ack_timeouts"] = ackTimeouts;
   
   char jsonBuffer[1536];
-  size_t len = serializeJson(doc, jsonBuffer, sizeof(jsonBuffer));
 
-  // Deteksi pemotongan JSON (buffer kurang) supaya tidak dikirim payload rusak.
-  if (len >= sizeof(jsonBuffer)) {
+  // Deteksi pemotongan SEBELUM serialisasi. Nilai balik serializeJson() tidak
+  // dijamin melebihi ukuran buffer saat terpotong, jadi pakai measureJson().
+  // Payload terpotong = dashboard gagal JSON.parse = paket hilang tanpa jejak.
+  if (measureJson(doc) >= sizeof(jsonBuffer)) {
     Serial.println("❌ JSON terpotong (buffer kurang) — payload TIDAK dikirim.");
     return;
   }
+  size_t len = serializeJson(doc, jsonBuffer, sizeof(jsonBuffer));
 
   boolean success = mqttClient.connected() && mqttClient.publish(MQTT_TOPIC, jsonBuffer);
   
@@ -2202,8 +2207,8 @@ void publishToMQTT(SensorData data, int rssi, float snr, unsigned long rxTime, u
     // WiFi/MQTT pulih (lihat flushPending()). Ini yang membuat pengujian 50
     // paket tetap lengkap walau jaringan sempat putus.
     enqueuePending(jsonBuffer);
-    Serial.printf("💾 MQTT %s — paket disimpan, antrean %u (payload %d B, buffer 2048, state=%d)\n",
+    Serial.printf("💾 MQTT %s — paket disimpan, antrean %u (payload %d B, buffer %d, state=%d)\n",
                   mqttClient.connected() ? "publish gagal" : "offline",
-                  (unsigned)pendingCount, len, mqttClient.state());
+                  (unsigned)pendingCount, len, (int)sizeof(jsonBuffer), mqttClient.state());
   }
 }

@@ -11,8 +11,8 @@ const KEYS = {
 
 const LADET_TOPIC_LIST = [
   'ladet/data',              // RX → dashboard (JSON nested)
-  'ladet/config/sf',         // web → RX (retained)
-  'ladet/config/distance',   // web → RX (retained)
+  'ladet/config/sf',         // web → RX (retained) — SF dikunci di firmware, diabaikan RX
+  'ladet/config/distance',   // web → RX (retained) — jarak metadata yang dilaporkan payload
   'ladet/config/status',     // RX → web (konfirmasi config)
   'ladet/config/cmd',        // web → RX (ENGINEER / RUN / MONITOR)
   'ladet/config/public_mode',// web → RX & halaman warga
@@ -198,19 +198,25 @@ export default function PengaturanPage() {
           </div>
           <div className="p-4">
             <pre className="text-[10px] font-mono bg-gray-900 text-green-400 rounded-xl p-3 overflow-x-auto leading-5">{`{
-  "node_id": "LADET-NODE-01",
-  "timestamp": 1234567890,
-  "soil_saturation": 72.5,
-  "vibration_freq": 0.35,
-  "tilt_angle": 4.3,
-  "rssi": -87,
-  "snr": 6.5,
-  "delay_ms": 234,
+  "type": "DATA",
   "packet_id": 105,
-  "spreading_factor": "SF9",
-  "distance_m": 100,
-  "level": "waspada"
+  "timestamp": "2026-11-30 21:10:05",
+  "status": "waspada",
+  "sensor": {
+    "soil_saturation": 72.5,
+    "delta_g": 0.35,
+    "tilt_angle": 4.3
+  },
+  "radio": { "sf": "SF7", "bw": 500, "rssi": -87, "snr": 6.5 },
+  "test": {
+    "distance_m": 100, "delay_ms": 234, "delay_source": "clock",
+    "packet_loss": 0, "seq_gap": 0
+  }
 }`}</pre>
+            <p className="mt-2 text-[10px] text-gray-400">
+              <code>radio.sf</code> berasal dari paket TX, <code>radio.bw</code> dari
+              firmware RX (kHz). Dashboard menampilkan keduanya apa adanya.
+            </p>
           </div>
         </section>
 

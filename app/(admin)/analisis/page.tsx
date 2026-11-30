@@ -31,6 +31,8 @@ interface Row {
   label: string;
   sf: SF;
   distance_m: number;
+  /** Bandwidth (kHz) yang dilaporkan RX. undefined = baris kerangka / firmware lama. */
+  bw?: number;
   rssiAvg: number | null;
   snrAvg: number | null;
   delayAvg: number | null;
@@ -57,22 +59,41 @@ function runningAvg(prev: number | null, n: number, value: number): number {
   return +(((prev * n) + value) / (n + 1)).toFixed(1);
 }
 
-/** Lipat satu payload RX ke baris skenario yang cocok (SF + jarak). */
+/** Lipat satu payload RX ke baris skenario yang cocok (SF + jarak + BW). */
 function aggregate(rows: Row[], p: Partial<LadetPayload>): Row[] {
   const sf = p.spreading_factor;
   const dist = p.distance_m;
   if (!sf || !dist) return rows;
+  const bw = p.bandwidth_khz;
 
-  const idx = rows.findIndex(r => r.sf === sf && r.distance_m === dist);
-  if (idx === -1) return rows;
+  // Satu baris = satu kombinasi SF + jarak + bandwidth. Baris kerangka (bw
+  // kosong) boleh dipakai paket pertama; setelah terisi, BW-nya terkunci supaya
+  // data 125 kHz dan 500 kHz tidak tercampur dalam satu rata-rata.
+  let list = rows;
+  let idx = list.findIndex(r => r.sf === sf && r.distance_m === dist && (r.bw == null || r.bw === bw));
+  if (idx === -1) {
+    // Kombinasi di luar 3 SF × 4 jarak (mis. BW lain) → TAMBAH baris.
+    // Sebelumnya baris seperti ini dibuang diam-diam sehingga data hilang
+    // dari tabel tanpa pesan apa pun.
+    list = [...list, {
+      key: `${sf}-${dist}-${bw ?? 'x'}-${list.length}`,
+      label: `${sf} · ${dist} m${bw ? ` · ${bw} kHz` : ''}`,
+      sf, distance_m: dist, bw,
+      rssiAvg: null, snrAvg: null, delayAvg: null, packetLoss: null,
+      packetSent: 0, packetRecv: 0,
+    }];
+    idx = list.length - 1;
+  }
 
-  const row = rows[idx];
+  const row: Row = { ...list[idx], bw: list[idx].bw ?? bw };
   const recv = row.packetRecv + 1;
 
-  // RX sudah menghitung loss kumulatif dari selisih SEQ; pakai itu kalau ada.
-  const sent = p.total_expected ?? row.packetSent + 1;
-  const received = p.total_received ?? recv;
-  const loss = p.packet_loss ?? (sent > 0 ? ((sent - received) / sent) * 100 : 0);
+  // "Seharusnya" = paket ini + gap SEQ tepat sebelumnya. BUKAN counter
+  // kumulatif RX (total_expected), yang mencakup seluruh sesi dan membuat loss
+  // tampak puluhan persen padahal jendela ini utuh.
+  const gap = Math.max(0, p.seq_gap ?? 0);
+  const sent = row.packetSent + 1 + gap;
+  const loss = sent > 0 ? ((sent - recv) / sent) * 100 : 0;
   const delayValid = p.delay_source !== 'invalid' && typeof p.delay_ms === 'number';
 
   const next: Row = {
@@ -85,7 +106,7 @@ function aggregate(rows: Row[], p: Partial<LadetPayload>): Row[] {
     delayAvg: delayValid ? runningAvg(row.delayAvg, row.packetRecv, p.delay_ms!) : row.delayAvg,
   };
 
-  const copy = rows.slice();
+  const copy = list.slice();
   copy[idx] = next;
   return copy;
 }
@@ -151,9 +172,9 @@ export default function AnalisisPage() {
   const detail = rows.find(x => x.key === selected);
 
   function exportCSV() {
-    const header = 'Skenario,SF,Jarak (m),RSSI Avg (dBm),SNR Avg (dB),Delay Avg (ms),Packet Loss (%),Paket Terkirim,Paket Diterima';
+    const header = 'Skenario,SF,BW (kHz),Jarak (m),RSSI Avg (dBm),SNR Avg (dB),Delay Avg (ms),Packet Loss (%),Paket Terkirim,Paket Diterima';
     const rowsCsv = rows.map(s => [
-      s.label, s.sf, s.distance_m,
+      s.label, s.sf, s.bw ?? '', s.distance_m,
       s.rssiAvg ?? '', s.snrAvg ?? '', s.delayAvg ?? '',
       s.packetLoss ?? '', s.packetSent, s.packetRecv,
     ].join(','));
@@ -261,6 +282,9 @@ export default function AnalisisPage() {
                       </td>
                       <td className="px-3 py-2 text-center">
                         <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold ${SF_COLORS[s.sf]}`}>{s.sf}</span>
+                        {s.bw != null && (
+                          <p className="text-[9px] text-gray-400 mt-0.5">{s.bw} kHz</p>
+                        )}
                       </td>
                       <td className="px-3 py-2 text-right text-gray-600 font-mono">{s.distance_m} m</td>
                       <StatCell v={s.rssiAvg}    unit=" dBm" g={-70} w={-90} />

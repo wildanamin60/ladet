@@ -66,6 +66,9 @@ export interface LadetPayload {
   total_received?: number;
   spreading_factor: 'SF7' | 'SF9' | 'SF12';
   distance_m: number;        // meter
+  /** Bandwidth radio (kHz) yang dilaporkan RX: 125 atau 500.
+   *  undefined = firmware RX lama belum mengirim field ini. */
+  bandwidth_khz?: number;
   level: 'aman' | 'hati-hati' | 'waspada' | 'bahaya';
 }
 
@@ -200,6 +203,8 @@ export interface EnhancedPayload {
   status?: string;
   radio?: {
     sf: string;
+    /** Bandwidth aktif di RX (kHz) — 125 / 500. */
+    bw?: number;
     rssi: number;
     snr: number;
   };
@@ -288,6 +293,7 @@ export function normalizePayload(raw: RawLadetPayload): LadetPayload {
       total_received: raw.test?.total_received ?? undefined,
       spreading_factor: (raw.radio?.sf ?? 'SF9') as LadetPayload['spreading_factor'],
       distance_m: raw.test?.distance_m ?? 100,
+      bandwidth_khz: raw.radio?.bw ?? undefined,
       // Status dari firmware dipakai apa adanya (tupoksi sensor sudah
       // ditentukan di firmware TX) — hanya dinormalisasi bentuknya.
       level: normalizeLevel(raw.status),
