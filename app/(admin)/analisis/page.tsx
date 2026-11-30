@@ -76,7 +76,7 @@ function aggregate(rows: Row[], p: Partial<LadetPayload>): Row[] {
     // Sebelumnya baris seperti ini dibuang diam-diam sehingga data hilang
     // dari tabel tanpa pesan apa pun.
     list = [...list, {
-      key: `${sf}-${dist}-${bw ?? 'x'}-${list.length}`,
+      key: `${sf}-${dist}-${bw ?? 'x'}`,
       label: `${sf} · ${dist} m${bw ? ` · ${bw} kHz` : ''}`,
       sf, distance_m: dist, bw,
       rssiAvg: null, snrAvg: null, delayAvg: null, packetLoss: null,
