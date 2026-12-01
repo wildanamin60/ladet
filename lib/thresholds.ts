@@ -2,7 +2,14 @@
  * LADET — Ambang batas sensor
  * Nilai ini dapat diubah sesuai kalibrasi di lapangan.
  * Referensi: Tabel 2.2 Skripsi LADET
+ *
+ * SEMUA angka di bawah berasal dari satu file: `config/ladet-calibration.json`.
+ * File itu juga di-generate menjadi `ladet-config.h` untuk firmware, jadi
+ * mengubah JSON (lalu `npm run config:sync`) memperbarui dashboard DAN alat
+ * sekaligus — tidak ada dua sumber yang bisa berbeda.
  */
+
+import calibration from '@/config/ladet-calibration.json';
 
 export interface MetricThresholds {
   /** Ambang masuk level HATI-HATI (🟡) */
@@ -19,28 +26,35 @@ export interface Thresholds {
   tilt_angle:      MetricThresholds; // °  — BNO055,  semakin tinggi makin bahaya
 }
 
-/** Nilai default ambang batas — sesuai Tabel 2.2 skripsi & firmware TX */
+/**
+ * Ambang kalibrasi default untuk dashboard — diambil apa adanya dari
+ * `config/ladet-calibration.json` bagian `calibration`.
+ *
+ * Bagian ini hanya bisa MENAIKKAN level firmware (lihat applyCalibration),
+ * jadi untuk kemiringan ketiganya 5,0°: firmware hanya punya satu ambang
+ * (DTH > 5° → BAHAYA) dan dashboard tidak boleh lebih galak dari alat.
+ */
 export const DEFAULT_THRESHOLDS: Thresholds = {
-  soil_saturation: { hatiHati: 60,  waspada: 75, bahaya: 90 },  // %
-  vibration_freq:  { hatiHati: 0.5, waspada: 1.0, bahaya: 2.0 }, // Δg
-  // `tilt_angle` yang dikirim firmware adalah DTH (selisih terhadap baseline),
-  // dan firmware hanya punya SATU ambang: > 5,0° → BAHAYA.
-  //
-  // Dulu di sini 1,5 / 3,0 / 5,0. Akibatnya DTH 4,31° sudah naik ke WASPADA di
-  // web padahal firmware mengirim STATUS=AMAN — banner beda dengan Serial/LCD.
-  // Ketiganya sekarang disamakan dengan ambang firmware, jadi tanpa kalibrasi
-  // hasil web = hasil alat. Turunkan hanya kalau memang ingin dashboard lebih
-  // sensitif daripada firmware (mis. 3,0 / 4,0 / 5,0).
-  tilt_angle:      { hatiHati: 5.0, waspada: 5.0, bahaya: 5.0 }, // °
+  soil_saturation: { ...calibration.calibration.soil },
+  vibration_freq:  { ...calibration.calibration.vibration },
+  tilt_angle:      { ...calibration.calibration.tilt },
 };
 
 /** Urutan level dari paling ringan ke paling berat — dipakai untuk membandingkan level */
 export const LEVEL_ORDER = ['aman', 'hati-hati', 'waspada', 'bahaya'] as const;
 
-// v3: ambang kemiringan disamakan dengan firmware (5/5/5). Nilai v2
-// (1,5/3,0/5,0) tersimpan di localStorage dan akan terus menaikkan status,
-// jadi kuncinya diganti supaya nilai lama diabaikan.
-const LS_KEY = 'ladet_thresholds_v3';
+// Kunci localStorage memuat sidik jari angka kalibrasi. Kalau JSON diubah,
+// kuncinya ikut berubah dan nilai lama di browser otomatis diabaikan — jadi
+// tidak perlu ingat menaikkan versi manual (itu yang bikin dashboard sempat
+// beda dari alat).
+function calibrationFingerprint(): string {
+  const s = JSON.stringify([calibration.version, calibration.calibration]);
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0;
+  return Math.abs(h).toString(36);
+}
+
+const LS_KEY = `ladet_thresholds_${calibrationFingerprint()}`;
 
 /** Ambil thresholds dari localStorage (dengan fallback ke default) */
 export function loadThresholds(): Thresholds {
@@ -131,26 +145,20 @@ export function resolveLevel(
 export type Level = 'aman' | 'hati-hati' | 'waspada' | 'bahaya';
 
 /**
- * Salinan ambang milik firmware TX (firmware/ladet-tx/ladet-tx.ino):
+ * Ambang biner milik firmware TX, dibaca dari `config/ladet-calibration.json`
+ * bagian `firmware` — angka yang sama yang di-generate ke `ladet-config.h`.
  *
- *   #define SOIL_THRESHOLD          0.60   → 60 % saturasi
- *   #define DELTA_G_THRESHOLD       0.50   → 0.50 Δg
- *   #define DELTA_THETA_THRESHOLD   5.0    → 5.0 ° perubahan sudut
- *
- * Firmware TX memetakan tiap sensor ke status MILIKNYA SENDIRI (tupoksi):
- *
- *   kelembapan tanah (SEN0308) → HATI-HATI
- *   getaran (ADXL345)          → WASPADA
- *   kemiringan (BNO055)        → BAHAYA
+ *   tanah > soilSaturationPct  → HATI-HATI
+ *   Δg    > deltaG             → WASPADA
+ *   Δθ    > deltaThetaDeg      → BAHAYA
  *
  * Status global = yang PALING BERAT di antara ketiganya — itulah string
- * `STATUS=` yang ikut di paket LoRa dan harus ditampilkan apa adanya.
- * Kalau ambang di firmware TX diubah, ubah angka di sini juga.
+ * `STATUS=` di paket LoRa, dan itulah yang harus tampil di dashboard apa adanya.
  */
 export const FIRMWARE_THRESHOLDS = {
-  soilSaturationPct: 60,    // SOIL_THRESHOLD 0.60 (dipakai sebagai %)
-  deltaG:            0.50,  // DELTA_G_THRESHOLD (Δg)
-  deltaThetaDeg:     5.0,   // DELTA_THETA_THRESHOLD (°)
+  soilSaturationPct: calibration.firmware.soilSaturationPct,
+  deltaG:            calibration.firmware.deltaG,
+  deltaThetaDeg:     calibration.firmware.deltaThetaDeg,
 } as const;
 
 /** Status milik sensor kelembapan tanah saja — tupoksi: HATI-HATI. */

@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "note": "Satu-satunya sumber angka kalibrasi. Ubah di sini, lalu jalankan `npm run config:sync`. Web membaca file ini langsung; firmware memakai ladet-config.h yang di-generate dari sini.",
+  "firmware": {
+    "soilSaturationPct": 60,
+    "deltaG": 0.35,
+    "deltaThetaDeg": 5.0
+  },
+  "soil": {
+    "adcDry": 2826,
+    "adcWet": 18,
+    "thetaR": 0.05,
+    "thetaS": 0.45
+  },
+  "tilt": {
+    "emaAlpha": 0.15,
+    "warmupMs": 15000,
+    "autoZeroEnabled": true,
+    "autoZeroStableMs": 300000,
+    "autoZeroBandDeg": 1.0,
+    "autoZeroMinDeg": 1.5
+  },
+  "calibration": {
+    "soil": { "hatiHati": 60, "waspada": 75, "bahaya": 90 },
+    "vibration": { "hatiHati": 0.35, "waspada": 1.0, "bahaya": 2.0 },
+    "tilt": { "hatiHati": 5.0, "waspada": 5.0, "bahaya": 5.0 }
+  }
+}

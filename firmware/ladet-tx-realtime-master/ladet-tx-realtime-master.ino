@@ -69,21 +69,17 @@
 #define BATTERY_RATIO     2.0f
 
 // =====================================================
-// SENSOR THRESHOLD (TUPOKSI) — sama dengan TX lama
+// KALIBRASI — SATU SUMBER: config/ladet-calibration.json
 // =====================================================
-#define SOIL_THRESHOLD          0.60f
-#define DELTA_G_THRESHOLD       0.50f
-#define DELTA_THETA_THRESHOLD   5.0f
-#define TILT_EMA_ALPHA          0.15f
-#define TILT_WARMUP_MS          15000UL
+// Header di bawah di-generate dari JSON itu (`npm run config:sync`) dan JSON
+// yang sama juga dibaca web lewat lib/thresholds.ts. Jadi angka firmware dan
+// angka dashboard tidak bisa lagi berbeda tanpa ketahuan.
+//
+// JANGAN menulis ulang angka di file ini — ubah JSON-nya, lalu sync.
+#include "ladet-config.h"
 
-// =====================================================
-// SOIL CALIBRATION — sama dengan TX lama
-// =====================================================
-const float SOIL_ADC_DRY = 2826.0f;
-const float SOIL_ADC_WET = 18.0f;
-const float THETA_R      = 0.05f;
-const float THETA_S      = 0.45f;
+// Nama pendek supaya kode di bawah tetap terbaca.
+#define DELTA_THETA      DELTA_THETA_THRESHOLD
 
 // =====================================================
 // PETA REGISTER SLAVE (harus sama dengan ladet-slave-sensor)
@@ -130,6 +126,11 @@ float lastSaturation = 0.0f;
 bool  tiltFilterReady = false;
 unsigned long tiltWarmupUntilMs = 0;
 bool wdtArmed = false;
+
+// Vektor gravitasi satuan saat baseline. Δθ dihitung sebagai sudut antara
+// vektor sekarang dan vektor ini — satu angka untuk semua arah kemiringan
+// (kiri/kanan, depan/belakang, atas/bawah), bukan hanya dua sumbu.
+float baseUx = 0.0f, baseUy = 0.0f, baseUz = 1.0f;
 
 // Deteksi slave berhenti memperbarui data (I2C macet / task hang).
 uint16_t lastSlaveSeq = 0xFFFF;
@@ -356,6 +357,105 @@ float vectorToG(float ax, float ay, float az) {
   return sqrt(ax * ax + ay * ay + az * az) / 9.80665f;
 }
 
+// =====================================================
+// KEMIRINGAN 3 SUMBU + TITIK NOL ADAPTIF
+// =====================================================
+// Slave hanya mengirim pitch & roll (dari vektor gravitasi BNO055). Dua sudut
+// itu SUDAH mewakili arah vektor gravitasi di ruang 3D, jadi bisa dibalik
+// menjadi vektor satuan:
+//
+//   pitch = atan2(-x, sqrt(y²+z²))  →  ux = -sin(p)
+//   roll  = atan2(y, z)             →  uy =  cos(p)·sin(r),  uz = cos(p)·cos(r)
+//
+// Δθ = sudut antara vektor sekarang dan vektor baseline. Ini menangkap
+// kemiringan ke SEMUA arah (kiri/kanan, depan/belakang, atas/bawah) dalam satu
+// angka, bukan penjumlahan dua sumbu seperti sebelumnya (sqrt(dp²+dr²)) yang
+// melebih-lebihkan dan buta terhadap kombinasi arah.
+//
+// Catatan fisika: akselerometer mengukur PERUBAHAN ORIENTASI, bukan
+// perpindahan. Pergeseran datar tanpa kemiringan tidak akan terlihat oleh
+// sensor apa pun di node ini — bukan keterbatasan kode.
+void tiltUnitFromPR(float pitch, float roll, float& ux, float& uy, float& uz) {
+  float p = pitch * DEG_TO_RAD;
+  float r = roll  * DEG_TO_RAD;
+  ux = -sinf(p);
+  uy =  cosf(p) * sinf(r);
+  uz =  cosf(p) * cosf(r);
+}
+
+/** Sudut (derajat) antara arah sekarang dan arah baseline. */
+float tiltAngleDeg(float pitch, float roll) {
+  float ux, uy, uz;
+  tiltUnitFromPR(pitch, roll, ux, uy, uz);
+  float dot = ux * baseUx + uy * baseUy + uz * baseUz;
+  if (dot >  1.0f) dot =  1.0f;
+  if (dot < -1.0f) dot = -1.0f;
+  return acosf(dot) * RAD_TO_DEG;
+}
+
+/** Jadikan posisi terfilter saat ini sebagai titik nol baru. */
+void rebaseTilt() {
+  pitchBaseline = pitchFiltered;
+  rollBaseline  = rollFiltered;
+  tiltUnitFromPR(pitchBaseline, rollBaseline, baseUx, baseUy, baseUz);
+}
+
+// ── Titik nol adaptif (5 menit stabil) ─────────────────────────────────
+// Kalau lereng bergeser lalu BERHENTI di posisi baru dan bertahan
+// TILT_AUTOZERO_STABLE_MS tanpa perubahan berarti, posisi itu dijadikan
+// titik nol supaya pergeseran lama tidak terus dihitung sebagai bahaya.
+//
+// Pengaman:
+//   - hanya untuk simpangan antara autoZeroMin..ambang BAHAYA, jadi kondisi
+//     yang sedang BAHAYA tidak pernah dihapus;
+//   - "stabil" berarti sebaran Δθ dalam jendela <= autoZeroBand. Creep yang
+//     terus bertambah tidak pernah memenuhi syarat ini, jadi gerakan lambat
+//     tapi berkelanjutan tetap terdeteksi.
+bool  azTracking = false;
+unsigned long azSinceMs = 0;
+float azMin = 0.0f, azMax = 0.0f;
+uint16_t azApplied = 0;
+float azLastAbsorbed = 0.0f;
+
+void autozeroTick(float dth) {
+#if TILT_AUTOZERO_ENABLED
+  if (millis() < tiltWarmupUntilMs) { azTracking = false; return; }
+  // Mulai lacak kalau simpangan >= autoZeroMin (termasuk > 5° BAHAYA):
+  // setelah bergeser lalu diam stabil selama 5 menit, posisi baru jadi 0°.
+  if (dth < TILT_AUTOZERO_MIN) { azTracking = false; return; }
+
+  if (!azTracking) {
+    azTracking = true;
+    azSinceMs  = millis();
+    azMin = azMax = dth;
+    return;
+  }
+
+  if (dth < azMin) azMin = dth;
+  if (dth > azMax) azMax = dth;
+
+  // Masih bergerak melebihi pita → jendela mulai ulang dari titik sekarang.
+  if (azMax - azMin > TILT_AUTOZERO_BAND) {
+    azSinceMs = millis();
+    azMin = azMax = dth;
+    return;
+  }
+
+  if (millis() - azSinceMs >= TILT_AUTOZERO_STABLE_MS) {
+    azLastAbsorbed = azMax;
+    azApplied++;
+    rebaseTilt();
+    azTracking = false;
+    Serial.printf("🎯 Titik nol diperbarui: %.2f° diserap setelah %.0f menit stabil "
+                  "(ke-%u). Baseline baru: pitch=%.2f roll=%.2f\n",
+                  azLastAbsorbed, TILT_AUTOZERO_STABLE_MS / 60000.0f,
+                  (unsigned)azApplied, pitchBaseline, rollBaseline);
+  }
+#else
+  (void)dth;
+#endif
+}
+
 /**
  * Ambil baseline dari node lereng. Kalau slave belum menjawab, coba lagi —
  * TIDAK me-restart ESP32. Dulu restart membuat board masuk boot-loop dan
@@ -388,6 +488,8 @@ void takeBaseline() {
       pitchFiltered = pitchBaseline;
       rollFiltered  = rollBaseline;
       tiltFilterReady = true;
+      rebaseTilt();          // hitung vektor satuan baseline
+      azTracking = false;    // mulai hitung ulang jendela auto-zero
       Serial.printf("Baseline terkunci: G0=%.3f g | pitch=%.2f roll=%.2f derajat (%d sampel)\n",
                     gBaseline, pitchBaseline, rollBaseline, ok);
       return;
@@ -432,12 +534,15 @@ SensorData buildSensorData(const RemoteData& r) {
     }
   }
 
-  float dp = pitchFiltered - pitchBaseline;
-  float dr = rollFiltered  - rollBaseline;
-  data.deltaTheta = sqrt(dp * dp + dr * dr);
-  if (isnan(data.deltaTheta)) data.deltaTheta = 0.0f;
-
-  if (millis() < tiltWarmupUntilMs) data.deltaTheta = 0.0f;
+  // Δθ = sudut 3D terhadap baseline (semua arah kemiringan).
+  if (isnan(pitchFiltered) || isnan(rollFiltered)) {
+    data.deltaTheta = 0.0f;
+  } else {
+    float dth = tiltAngleDeg(pitchFiltered, rollFiltered);
+    autozeroTick(dth);                               // mungkin memindah titik nol
+    dth = tiltAngleDeg(pitchFiltered, rollFiltered);  // hitung ulang setelah rebase
+    data.deltaTheta = (millis() < tiltWarmupUntilMs) ? 0.0f : dth;
+  }
 
   // Probe tanah lepas (ADC 0 / 4095) tidak boleh berubah jadi "tanah jenuh":
   // pakai saturasi valid terakhir.
