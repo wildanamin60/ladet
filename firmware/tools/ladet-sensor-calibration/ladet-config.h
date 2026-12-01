@@ -17,7 +17,7 @@
 // getaran > DELTA_G_THRESHOLD   → WASPADA
 // kemiringan > DELTA_THETA      → BAHAYA
 #define SOIL_THRESHOLD           0.60f
-#define DELTA_G_THRESHOLD        0.10f
+#define DELTA_G_THRESHOLD        0.05f
 #define DELTA_THETA_THRESHOLD    5.00f
 
 // ── Kalibrasi tanah (SEN0308) ──────────────────────────────────────────
