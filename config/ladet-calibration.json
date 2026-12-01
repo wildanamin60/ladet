@@ -3,7 +3,7 @@
   "note": "Satu-satunya sumber angka kalibrasi. Ubah di sini, lalu jalankan `npm run config:sync`. Web membaca file ini langsung; firmware memakai ladet-config.h yang di-generate dari sini.",
   "firmware": {
     "soilSaturationPct": 60,
-    "deltaG": 0.35,
+    "deltaG": 0.1,
     "deltaThetaDeg": 5.0
   },
   "soil": {
@@ -22,7 +22,7 @@
   },
   "calibration": {
     "soil": { "hatiHati": 60, "waspada": 75, "bahaya": 90 },
-    "vibration": { "hatiHati": 0.35, "waspada": 1.0, "bahaya": 2.0 },
+    "vibration": { "hatiHati": 0.1, "waspada": 1.0, "bahaya": 2.0 },
     "tilt": { "hatiHati": 5.0, "waspada": 5.0, "bahaya": 5.0 }
   }
 }
