@@ -3,7 +3,7 @@
 import { useEffect, useState, useRef } from 'react';
 import Link from 'next/link';
 import { formatTimeWIB } from '@/lib/calculations';
-import { DEFAULT_THRESHOLDS, applyCalibration } from '@/lib/thresholds';
+import { FIRMWARE_THRESHOLDS, applyCalibration } from '@/lib/thresholds';
 import { getMqttClient, parsePayload, DEFAULT_MQTT_CONFIG, LADET_TOPICS, RX_ONLINE_TOPIC } from '@/lib/mqtt';
 import { supabase, SUPABASE_ENABLED } from '@/lib/supabase';
 import type { LadetPayload } from '@/lib/mqtt';
@@ -94,19 +94,25 @@ function emptyPayload(): LadetPayload {
   };
 }
 
-const T = DEFAULT_THRESHOLDS;
-
+/**
+ * Kata pada kartu sensor memakai ambang BINER firmware TX, bukan ambang
+ * kalibrasi. Tiap sensor di firmware hanya punya satu keputusan:
+ *
+ *   kelembapan > 60 %  → HATI-HATI   (SOIL_THRESHOLD)
+ *   getaran    > 0,50 Δg → WASPADA   (DELTA_G_THRESHOLD)
+ *   kemiringan > 5,0°  → BAHAYA      (DELTA_THETA_THRESHOLD)
+ *
+ * Jadi kartu juga dua keadaan. Tidak ada "Lembap/Basah/Miring" yang dulu
+ * membuat 4,31° tampil "Curam" padahal firmware masih AMAN.
+ */
 function sensorWord(type: 'moisture' | 'vibration' | 'tilt', v: number): string {
   if (type === 'moisture') {
-    const t = T.soil_saturation;
-    return v < t.hatiHati ? 'Kering' : v < t.waspada ? 'Lembap' : v < t.bahaya ? 'Basah' : 'Jenuh';
+    return v > FIRMWARE_THRESHOLDS.soilSaturationPct ? 'Jenuh' : 'Kering';
   }
   if (type === 'vibration') {
-    const t = T.vibration_freq;
-    return v < t.hatiHati ? 'Tenang' : v < t.waspada ? 'Getar Ringan' : v < t.bahaya ? 'Bergetar' : 'Kuat';
+    return v > FIRMWARE_THRESHOLDS.deltaG ? 'Bergetar' : 'Tenang';
   }
-  const t = T.tilt_angle;
-  return v < t.hatiHati ? 'Stabil' : v < t.waspada ? 'Miring' : v < t.bahaya ? 'Curam' : 'Kritis';
+  return v > FIRMWARE_THRESHOLDS.deltaThetaDeg ? 'Curam' : 'Stabil';
 }
 
 // Exact per-level hex tokens: [mid / dark / light-accent]

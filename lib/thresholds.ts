@@ -23,16 +23,24 @@ export interface Thresholds {
 export const DEFAULT_THRESHOLDS: Thresholds = {
   soil_saturation: { hatiHati: 60,  waspada: 75, bahaya: 90 },  // %
   vibration_freq:  { hatiHati: 0.5, waspada: 1.0, bahaya: 2.0 }, // Δg
-  // Nilai `tilt_angle` dari firmware adalah SELISIH terhadap baseline (DTH),
-  // bukan sudut lereng absolut. Ambang BAHAYA = 5° sama dengan DELTA_THETA_THRESHOLD.
-  tilt_angle:      { hatiHati: 1.5, waspada: 3.0, bahaya: 5.0 }, // °
+  // `tilt_angle` yang dikirim firmware adalah DTH (selisih terhadap baseline),
+  // dan firmware hanya punya SATU ambang: > 5,0° → BAHAYA.
+  //
+  // Dulu di sini 1,5 / 3,0 / 5,0. Akibatnya DTH 4,31° sudah naik ke WASPADA di
+  // web padahal firmware mengirim STATUS=AMAN — banner beda dengan Serial/LCD.
+  // Ketiganya sekarang disamakan dengan ambang firmware, jadi tanpa kalibrasi
+  // hasil web = hasil alat. Turunkan hanya kalau memang ingin dashboard lebih
+  // sensitif daripada firmware (mis. 3,0 / 4,0 / 5,0).
+  tilt_angle:      { hatiHati: 5.0, waspada: 5.0, bahaya: 5.0 }, // °
 };
 
 /** Urutan level dari paling ringan ke paling berat — dipakai untuk membandingkan level */
 export const LEVEL_ORDER = ['aman', 'hati-hati', 'waspada', 'bahaya'] as const;
 
-// v2: nilai lama (15/30/45) memakai arti sudut absolut, tidak cocok dengan DTH.
-const LS_KEY = 'ladet_thresholds_v2';
+// v3: ambang kemiringan disamakan dengan firmware (5/5/5). Nilai v2
+// (1,5/3,0/5,0) tersimpan di localStorage dan akan terus menaikkan status,
+// jadi kuncinya diganti supaya nilai lama diabaikan.
+const LS_KEY = 'ladet_thresholds_v3';
 
 /** Ambil thresholds dari localStorage (dengan fallback ke default) */
 export function loadThresholds(): Thresholds {
@@ -180,12 +188,16 @@ export function normalizeLevel(status: string | undefined | null): Level {
 /*  KALIBRASI LOKAL — memakai ambang dari halaman Pengaturan           */
 /* ------------------------------------------------------------------ */
 
-/** Indeks level (0=aman … 3=bahaya) dari satu nilai sensor + ambangnya. */
+/**
+ * Indeks level (0=aman … 3=bahaya) dari satu nilai sensor + ambangnya.
+ * Perbandingannya `>` (bukan `>=`) supaya batasnya sama persis dengan firmware:
+ * `saturation > 0.60`, `deltaG > 0.50`, `deltaTheta > 5.0`.
+ */
 function thresholdIndex(value: number, t: MetricThresholds): number {
   if (!Number.isFinite(value)) return 0;
-  if (value >= t.bahaya)   return 3;
-  if (value >= t.waspada)  return 2;
-  if (value >= t.hatiHati) return 1;
+  if (value > t.bahaya)   return 3;
+  if (value > t.waspada)  return 2;
+  if (value > t.hatiHati) return 1;
   return 0;
 }
 
