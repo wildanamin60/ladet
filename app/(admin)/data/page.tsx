@@ -49,11 +49,9 @@ function dec(v: number | null | undefined, digits: number): string {
   return typeof v === 'number' && Number.isFinite(v) ? v.toFixed(digits) : '';
 }
 
-/** Delay dibulatkan ke ms terdekat; kosong kalau RTT belum terukur.
- *  0 ms bukan hasil ukur di jalur ini (airtime LoRa 30–70 ms), jadi diperlakukan
- *  sama seperti belum ada: sel dikosongkan, rata-rata pun tidak ikut menghitung. */
+/** Delay dibulatkan ke ms terdekat; kosong kalau RTT belum terukur. */
 function delayMs(r: SensorData): string {
-  return typeof r.delay_ms === 'number' && Number.isFinite(r.delay_ms) && r.delay_ms > 0
+  return typeof r.delay_ms === 'number' && Number.isFinite(r.delay_ms)
     ? String(Math.round(r.delay_ms))
     : '';
 }
@@ -61,7 +59,7 @@ function delayMs(r: SensorData): string {
 /** Jam kirim = jam terima − delay. Kosong kalau delay tidak diketahui. */
 function txClock(r: SensorData): string {
   const d = r.delay_ms;
-  if (typeof d !== 'number' || !Number.isFinite(d) || d <= 0 || !r.created_at) return '';
+  if (typeof d !== 'number' || !Number.isFinite(d) || !r.created_at) return '';
   return wibParts(new Date(r.created_at).getTime() - d).clock;
 }
 

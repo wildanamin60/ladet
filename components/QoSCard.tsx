@@ -49,12 +49,9 @@ export default function QoSCard({ rssi, snr, delay, packetLoss, connected, rxOnl
   const snrColor = snr > 10 ? 'bg-green-500' : snr > 5 ? 'bg-yellow-500' : 'bg-red-500';
   const snrPct = Math.min(100, Math.max(0, ((snr + 5) / 20) * 100));
 
-  // Delay. 0 ms tidak pernah hasil ukur di jalur ini (airtime LoRa 30–70 ms,
-  // RTT ±270 ms) — firmware RX juga tidak lagi mengirim delay 0, jadi nilai 0
-  // di sini berarti "belum terukur" dan ditampilkan kosong, bukan angka nol.
-  const delayOk = delay > 0;
-  const delayColor = !delayOk ? 'bg-gray-300' : delay < 150 ? 'bg-green-500' : delay < 300 ? 'bg-yellow-500' : 'bg-red-500';
-  const delayLabel = !delayOk ? 'Belum terukur' : delay < 150 ? 'Cepat' : delay < 300 ? 'Normal' : 'Lambat';
+  // Delay
+  const delayColor = delay < 150 ? 'bg-green-500' : delay < 300 ? 'bg-yellow-500' : 'bg-red-500';
+  const delayLabel = delay < 150 ? 'Cepat' : delay < 300 ? 'Normal' : 'Lambat';
 
   // Packet loss
   const lossColor = packetLoss < 5 ? 'bg-green-500' : packetLoss < 15 ? 'bg-yellow-500' : 'bg-red-500';
@@ -100,10 +97,10 @@ export default function QoSCard({ rssi, snr, delay, packetLoss, connected, rxOnl
             <span className="text-xs text-gray-500 font-medium">Delay</span>
             <span className="text-xs text-gray-400">{delayLabel}</span>
           </div>
-          <p className={`text-2xl font-black tabular-nums ${!delayOk ? 'text-gray-400' : delay < 150 ? 'text-green-600' : delay < 300 ? 'text-yellow-600' : 'text-red-600'}`}>
-            {delayOk ? delay : '—'} <span className="text-xs font-normal text-gray-400">ms</span>
+          <p className={`text-2xl font-black tabular-nums ${delay < 150 ? 'text-green-600' : delay < 300 ? 'text-yellow-600' : 'text-red-600'}`}>
+            {delay} <span className="text-xs font-normal text-gray-400">ms</span>
           </p>
-          <SignalBar value={delayOk ? Math.min(100, 100 - (delay / 5)) : 0} max={100} color={delayColor} />
+          <SignalBar value={Math.min(100, 100 - (delay / 5))} max={100} color={delayColor} />
         </div>
 
         {/* Packet Loss */}
