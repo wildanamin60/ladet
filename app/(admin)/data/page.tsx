@@ -77,10 +77,12 @@ const CSV_HEADER = [
  * dan beda 79 ms antar kolom tidak terlihat sama sekali.
  */
 function csvRow(r: SensorData): string[] {
+  const terima = r.created_at ? wibParts(r.created_at) : null;
+  const kirim = txClock(r);
   return [
-    r.created_at ? wibParts(r.created_at).date : '',
-    txClock(r) ? `${txClock(r)} WIB` : '',
-    r.created_at ? `${wibParts(r.created_at).clock} WIB` : '',
+    terima?.date ?? '',
+    kirim ? `${kirim} WIB` : '',
+    terima ? `${terima.clock} WIB` : '',
     delayMs(r),
     dec(r.soil_saturation, 2),
     dec(r.vibration_freq, 3),
