@@ -88,7 +88,10 @@ function fromInputValue(s: string): Date {
 export default function RiwayatPage() {
   const [alerts, setAlerts] = useState<Item[]>([]);
   const [ready, setReady] = useState(false);
-  const [source, setSource] = useState<'db' | 'local'>('local');
+  // Sumber awal sudah diketahui saat build: kalau Supabase aktif, sumbernya
+  // database. Tanpa ini keterangan di bawah daftar sempat berbunyi "tersimpan
+  // di perangkat ini" sepersekian detik sebelum baris database tiba.
+  const [source, setSource] = useState<'db' | 'local'>(SUPABASE_ENABLED ? 'db' : 'local');
   const [selected, setSelected] = useState<Date>(new Date());
   // Konfirmasi hapus: 'all' atau satu entri.
   const [confirmTarget, setConfirmTarget] = useState<'all' | Item | null>(null);

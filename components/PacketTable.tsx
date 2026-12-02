@@ -16,7 +16,7 @@ const LEVEL_BADGE: Record<number, string> = {
   3: 'bg-red-100 text-red-700',
 };
 const LEVEL_LABEL: Record<number, string> = {
-  0: 'Aman', 1: 'Waspada', 2: 'Siaga', 3: 'Bahaya',
+  0: 'Aman', 1: 'Hati-hati', 2: 'Waspada', 3: 'Bahaya',
 };
 
 export default function PacketTable({ data, onExportCSV }: PacketTableProps) {

@@ -107,7 +107,7 @@ export default function ReferensiPage() {
           <div className="p-4">
             <a href="https://t.me/ladetklungkungsigapcare" target="_blank" rel="noopener noreferrer"
               className="block text-center w-full py-3 rounded-2xl bg-blue-600 text-white font-bold text-sm shadow-md active:scale-95 transition-transform">
-              Buka Kanal LADET Klungkung Siaga Care
+              Buka Kanal LADET Klungkung Sigap Care
             </a>
           </div>
         </section>
