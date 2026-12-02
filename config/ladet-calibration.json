@@ -14,7 +14,7 @@
   },
   "tilt": {
     "emaAlpha": 0.15,
-    "warmupMs": 15000,
+    "warmupMs": 10000,
     "autoZeroEnabled": true,
     "autoZeroStableMs": 300000,
     "autoZeroBandDeg": 1.0,

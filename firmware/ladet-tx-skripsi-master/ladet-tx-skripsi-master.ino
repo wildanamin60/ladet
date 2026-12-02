@@ -25,6 +25,11 @@
 #include <esp_task_wdt.h>
 #include "ladet-config.h"
 
+// Mode skripsi: pakai 5 detik seperti ladet-tx-skripsi asli. Config global
+// memakai 10 detik untuk mode realtime.
+#undef  TILT_WARMUP_MS
+#define TILT_WARMUP_MS 5000UL
+
 #define LADET_PROFILE_THESIS 1
 #define DELTA_THETA          DELTA_THETA_THRESHOLD
 

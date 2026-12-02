@@ -29,7 +29,7 @@
 
 // ── Kemiringan (BNO055) ────────────────────────────────────────────────
 #define TILT_EMA_ALPHA           0.15f
-#define TILT_WARMUP_MS           15000UL
+#define TILT_WARMUP_MS           10000UL
 #define TILT_AUTOZERO_ENABLED    1
 #define TILT_AUTOZERO_STABLE_MS  300000UL
 #define TILT_AUTOZERO_BAND       1.00f
