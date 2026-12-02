@@ -27,6 +27,7 @@
 #include <ArduinoOTA.h>
 #include <esp_system.h>
 #include <esp_task_wdt.h>
+#include "ladet-config.h"   // ambang dari config/ladet-calibration.json
 
 // =====================================================
 // KONFIGURASI JARINGAN & TELEGRAM
@@ -320,14 +321,12 @@ void setupLCD() {
   lcdLine(0, "LADET SIGAP CARE");
   lcdLine(1, "STATUS: MENUNGGU TX");
   lcdLine(2, "Kelembapan: --%");
-  lcdLine(3, "Kemiringan: --");
+  lcdLine(3, "Kondisi: --");
 }
 
 const char* kondisiLerengLabel(float dg, float dth) {
-  if (dth >= 5.0f)  return "Bahaya";
-  if (dth >= 1.5f)  return "Miring";
-  if (dg >= 0.50f)  return "Waspada";
-  if (dg >= 0.15f)  return "Bergetar";
+  if (dth > DELTA_THETA_THRESHOLD) return "Bahaya";
+  if (dg  > DELTA_G_THRESHOLD)     return "Getar";
   return "Aman";
 }
 
@@ -350,10 +349,10 @@ void serviceLcd() {
 
   if (lcdLevel >= 0) {
     lcdLine(2, "Kelembapan: " + String(lcdSat, 1) + "%");
-    lcdLine(3, String("Kemiringan: ") + kondisiLerengLabel(lcdDg, lcdTilt));
+    lcdLine(3, String("Kondisi: ") + kondisiLerengLabel(lcdDg, lcdTilt));
   } else {
     lcdLine(2, "Kelembapan: --%");
-    lcdLine(3, "Kemiringan: --");
+    lcdLine(3, "Kondisi: --");
   }
 }
 

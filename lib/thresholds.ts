@@ -199,7 +199,7 @@ export function normalizeLevel(status: string | undefined | null): Level {
 /**
  * Indeks level (0=aman … 3=bahaya) dari satu nilai sensor + ambangnya.
  * Perbandingannya `>` (bukan `>=`) supaya batasnya sama persis dengan firmware:
- * `saturation > 0.60`, `deltaG > 0.50`, `deltaTheta > 5.0`.
+ * lihat `firmware` di `config/ladet-calibration.json`.
  */
 function thresholdIndex(value: number, t: MetricThresholds): number {
   if (!Number.isFinite(value)) return 0;

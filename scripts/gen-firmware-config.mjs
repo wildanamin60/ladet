@@ -21,6 +21,7 @@ const cfgPath = join(root, 'config', 'ladet-calibration.json');
 const TARGETS = [
   join(root, 'firmware', 'ladet-tx-realtime-master', 'ladet-config.h'),
   join(root, 'firmware', 'ladet-tx-skripsi-master', 'ladet-config.h'),
+  join(root, 'firmware', 'ladet-rx-realtime', 'ladet-config.h'),
   join(root, 'firmware', 'tools', 'ladet-sensor-calibration', 'ladet-config.h'),
 ];
 
