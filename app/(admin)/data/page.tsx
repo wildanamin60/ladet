@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { formatTimeWIB } from '@/lib/calculations';
 import {
   SUPABASE_ENABLED,
   fetchSensorDataForDay,
@@ -9,18 +8,74 @@ import {
   type SensorData,
 } from '@/lib/supabase';
 
-/** Tanggal hari ini menurut WIB dalam bentuk 'YYYY-MM-DD' (en-CA = ISO). */
+/** Tanggal hari ini menurut WIB dalam bentuk 'YYYY-MM-DD'. */
 function todayWib(): string {
-  return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' });
+  const p = wibParts(Date.now());
+  return p.date;
 }
 
-function num(v: number | null | undefined, digits: number): string {
+const WIB = { timeZone: 'Asia/Jakarta' } as const;
+const WIB_FMT = new Intl.DateTimeFormat('en-CA', {
+  ...WIB,
+  year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit',
+  hourCycle: 'h23',
+});
+
+/**
+ * Pecah waktu menjadi tanggal `YYYY-MM-DD` dan jam `HH:MM:SS` menurut WIB.
+ *
+ * Sengaja memakai formatToParts, bukan toLocaleString: keluaran locale id-ID
+ * berbentuk `07/12/2025, 15.41.29` — mengandung koma, yang kalau ditulis ke
+ * CSV memecah barisnya jadi kolom tambahan dan seluruh tabel jadi tidak lurus.
+ */
+function wibParts(t: number | string | Date): { date: string; clock: string } {
+  const p: Record<string, string> = {};
+  for (const part of WIB_FMT.formatToParts(new Date(t))) p[part.type] = part.value;
+  return { date: `${p.year}-${p.month}-${p.day}`, clock: `${p.hour}:${p.minute}:${p.second}` };
+}
+
+/** Angka dengan jumlah desimal tetap; kosong kalau bukan bilangan. */
+function dec(v: number | null | undefined, digits: number): string {
   return typeof v === 'number' && Number.isFinite(v) ? v.toFixed(digits) : '';
 }
 
-function average(values: number[]): number | null {
-  if (values.length === 0) return null;
-  return values.reduce((a, b) => a + b, 0) / values.length;
+/** Delay dibulatkan ke ms terdekat; kosong kalau RTT belum terukur. */
+function delayMs(r: SensorData): string {
+  return typeof r.delay_ms === 'number' && Number.isFinite(r.delay_ms)
+    ? String(Math.round(r.delay_ms))
+    : '';
+}
+
+/** Jam kirim = jam terima − delay. Kosong kalau delay tidak diketahui. */
+function txClock(r: SensorData): string {
+  const d = r.delay_ms;
+  if (typeof d !== 'number' || !Number.isFinite(d) || !r.created_at) return '';
+  return wibParts(new Date(r.created_at).getTime() - d).clock;
+}
+
+const CSV_HEADER = [
+  'Tanggal (WIB)', 't_kirim (WIB)', 't_terima (WIB)', 'Delay (ms)',
+  'Kelembapan (%)', 'Delta getaran (g)', 'Delta sudut (deg)', 'Status',
+];
+
+/** Satu baris CSV — urutannya wajib sama dengan CSV_HEADER. */
+function csvRow(r: SensorData): string[] {
+  return [
+    r.created_at ? wibParts(r.created_at).date : '',
+    txClock(r),
+    r.created_at ? wibParts(r.created_at).clock : '',
+    delayMs(r),
+    dec(r.soil_saturation, 2),
+    dec(r.vibration_freq, 3),
+    dec(r.tilt_angle, 2),
+    r.status_level ?? '',
+  ];
+}
+
+/** Kutip setiap field supaya nilai berkoma tidak memecah kolom. */
+function csvLine(fields: string[]): string {
+  return fields.map((f) => `"${f.replace(/"/g, '""')}"`).join(',');
 }
 
 export default function DataPage() {
@@ -36,8 +91,8 @@ export default function DataPage() {
   useEffect(() => {
     if (!SUPABASE_ENABLED) return;
     let cancelled = false;
-    // Muat ulang otomatis saat tanggal berganti atau tombol 🔄 ditekan.
-    // setState terjadi di dalam callback async, bukan di badan efek.
+    // Muat ulang saat tanggal berganti atau tombol 🔄 ditekan. setState terjadi
+    // di dalam callback async, bukan di badan efek.
     void (async () => {
       setBusy(true);
       const data = await fetchSensorDataForDay(day);
@@ -54,27 +109,8 @@ export default function DataPage() {
 
   function exportCSV() {
     if (rows.length === 0) return;
-    const header = [
-      'Waktu (WIB)', 'Level', 'Kelembapan (%)', 'Delta G (g)', 'Tilt (deg)',
-      'Baterai (V)', 'RSSI (dBm)', 'SNR (dB)', 'SF', 'Bandwidth (kHz)',
-    ].join(',');
-    const lines = rows.map((r) => [
-      new Date(r.created_at ?? '').toLocaleString('id-ID', {
-        timeZone: 'Asia/Jakarta',
-        year: 'numeric', month: '2-digit', day: '2-digit',
-        hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-      }),
-      r.status_level ?? '',
-      num(r.soil_saturation, 2),
-      num(r.vibration_freq, 3),
-      num(r.tilt_angle, 2),
-      num(r.vbat, 2),
-      num(r.rssi, 0),
-      num(r.snr, 2),
-      r.spreading_factor ?? '',
-      num(r.bandwidth_khz, 0),
-    ].join(','));
-    const csv = '\ufeff' + [header, ...lines].join('\r\n');
+    const lines = [csvLine(CSV_HEADER), ...rows.map((r) => csvLine(csvRow(r)))];
+    const csv = '\ufeff' + lines.join('\r\n') + '\r\n';
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     link.download = `ladet-sampel-${day}.csv`;
@@ -99,8 +135,10 @@ export default function DataPage() {
     setNotice(`${n} sampel pada ${day} dihapus dari database. Simpan CSV-nya dulu kalau belum.`);
   }
 
-  const avgRssi = average(rows.map((r) => r.rssi).filter((v) => typeof v === 'number'));
-  const avgSnr  = average(rows.map((r) => r.snr).filter((v) => typeof v === 'number'));
+  const withDelay = rows.filter((r) => delayMs(r) !== '').length;
+  const avgDelay = withDelay > 0
+    ? rows.reduce((a, r) => a + (Number(delayMs(r)) || 0), 0) / withDelay
+    : null;
 
   return (
     <main className="min-h-screen bg-gray-50 pb-8">
@@ -118,7 +156,6 @@ export default function DataPage() {
         {!SUPABASE_ENABLED && (
           <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
             Database belum aktif (env Supabase kosong), jadi tidak ada sampel yang bisa dibaca di sini.
-            RX tetap menyimpan sendiri saat env-nya diisi.
           </p>
         )}
 
@@ -191,21 +228,21 @@ export default function DataPage() {
               </div>
               <div>
                 <p className="text-lg font-black text-gray-800">
-                  {formatTimeWIB(rows[0].created_at ?? '')}
+                  {rows[0].created_at ? wibParts(rows[0].created_at).clock : '-'}
                 </p>
-                <p className="text-[10px] text-gray-500">sampel pertama</p>
+                <p className="text-[10px] text-gray-500">t_terima pertama</p>
               </div>
               <div>
                 <p className="text-lg font-black text-gray-800">
-                  {avgRssi == null ? '-' : avgRssi.toFixed(0)}
+                  {avgDelay == null ? '-' : avgDelay.toFixed(0)}
                 </p>
-                <p className="text-[10px] text-gray-500">rata-rata RSSI (dBm)</p>
+                <p className="text-[10px] text-gray-500">rata-rata delay (ms)</p>
               </div>
               <div>
                 <p className="text-lg font-black text-gray-800">
-                  {avgSnr == null ? '-' : avgSnr.toFixed(2)}
+                  {withDelay}<span className="text-xs text-gray-400">/{rows.length}</span>
                 </p>
-                <p className="text-[10px] text-gray-500">rata-rata SNR (dB)</p>
+                <p className="text-[10px] text-gray-500">sampel punya delay</p>
               </div>
             </div>
           </section>
@@ -216,31 +253,34 @@ export default function DataPage() {
           <section className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
             <div className="px-4 py-3 border-b border-gray-100 bg-gray-50">
               <h2 className="text-sm font-bold text-gray-700">
-                20 sampel pertama <span className="text-gray-400 font-normal">(dari {rows.length})</span>
+                20 baris pertama <span className="text-gray-400 font-normal">(dari {rows.length})</span>
               </h2>
+              <p className="text-[10px] text-gray-400">Isi CSV persis seperti ini, 8 kolom</p>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-[11px]">
                 <thead className="bg-gray-50 text-gray-500">
                   <tr>
-                    <th className="text-left px-3 py-2 font-semibold">Waktu</th>
-                    <th className="text-right px-3 py-2 font-semibold">%</th>
-                    <th className="text-right px-3 py-2 font-semibold">Δg</th>
-                    <th className="text-right px-3 py-2 font-semibold">Tilt</th>
-                    <th className="text-right px-3 py-2 font-semibold">RSSI</th>
-                    <th className="text-right px-3 py-2 font-semibold">SNR</th>
-                    <th className="text-left px-3 py-2 font-semibold">Status</th>
+                    <th className="text-left px-3 py-2 font-semibold whitespace-nowrap">t_kirim</th>
+                    <th className="text-left px-3 py-2 font-semibold whitespace-nowrap">t_terima</th>
+                    <th className="text-right px-3 py-2 font-semibold whitespace-nowrap">Delay</th>
+                    <th className="text-right px-3 py-2 font-semibold whitespace-nowrap">%</th>
+                    <th className="text-right px-3 py-2 font-semibold whitespace-nowrap">Δg</th>
+                    <th className="text-right px-3 py-2 font-semibold whitespace-nowrap">Δsudut</th>
+                    <th className="text-left px-3 py-2 font-semibold whitespace-nowrap">Status</th>
                   </tr>
                 </thead>
                 <tbody className="text-gray-700">
                   {rows.slice(0, 20).map((r) => (
                     <tr key={r.id} className="border-t border-gray-100">
-                      <td className="px-3 py-1.5 font-mono whitespace-nowrap">{formatTimeWIB(r.created_at ?? '')}</td>
-                      <td className="px-3 py-1.5 text-right font-mono">{num(r.soil_saturation, 1)}</td>
-                      <td className="px-3 py-1.5 text-right font-mono">{num(r.vibration_freq, 3)}</td>
-                      <td className="px-3 py-1.5 text-right font-mono">{num(r.tilt_angle, 2)}</td>
-                      <td className="px-3 py-1.5 text-right font-mono">{num(r.rssi, 0)}</td>
-                      <td className="px-3 py-1.5 text-right font-mono">{num(r.snr, 1)}</td>
+                      <td className="px-3 py-1.5 font-mono whitespace-nowrap">{txClock(r) || '—'}</td>
+                      <td className="px-3 py-1.5 font-mono whitespace-nowrap">
+                        {r.created_at ? wibParts(r.created_at).clock : '—'}
+                      </td>
+                      <td className="px-3 py-1.5 text-right font-mono">{delayMs(r) || '—'}</td>
+                      <td className="px-3 py-1.5 text-right font-mono">{dec(r.soil_saturation, 2)}</td>
+                      <td className="px-3 py-1.5 text-right font-mono">{dec(r.vibration_freq, 3)}</td>
+                      <td className="px-3 py-1.5 text-right font-mono">{dec(r.tilt_angle, 2)}</td>
                       <td className="px-3 py-1.5 whitespace-nowrap">{r.status_level}</td>
                     </tr>
                   ))}
