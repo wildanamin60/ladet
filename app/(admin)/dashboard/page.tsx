@@ -148,6 +148,32 @@ const pointFromRow = (row: ExportRow, loss: number): ChartPoint => ({
   packet_loss: loss,
 });
 
+// Taksiran delay satu arah dari RTT (ms): RTT/2, tapi hanya kalau nilainya masuk
+// akal untuk LoRa (<5 dtk). Dipakai di SATU tempat supaya tabel, grafik, dan CSV
+// memakai ambang yang sama.
+const rttHalfMs = (v: number | undefined): number | undefined =>
+  typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 5000
+    ? Math.round(v / 2) : undefined;
+
+// Delay 0 ms TIDAK PERNAH hasil ukur di jalur ini: airtime LoRa sendiri 30–70 ms.
+// Nilai itu muncul saat RX memakai paket tersebut sebagai titik nol kalibrasinya —
+// offset jam TX↔RX hanya hidup di RAM, jadi hilang begitu gateway restart/kalibrasi
+// ulang di tengah pengujian, dan paket berikutnya jadi titik nol baru.
+//
+// Nilai asli paket itu tetap bisa dilaporkan: payload paket BERIKUTNYA membawa RTT
+// yang diukur jam TX untuk paket ini, dan RTT/2 itulah taksiran satu arah yang
+// dipakai RX sendiri sebagai offset absolut — jadi angkanya sebanding dengan baris
+// lain (bukan angka karangan). Sumbernya ditulis "rtt" supaya asalnya jujur.
+// Kalau RTT-nya tidak ada, baris dibiarkan apa adanya: pemanggil yang mengosongkan
+// selnya, karena bolong lebih baik daripada angka palsu.
+const withMeasuredDelay = (rows: ExportRow[]): ExportRow[] =>
+  rows.map((r, i) => {
+    if (r.is_received === false || r.delay_ms !== 0) return r;
+    const next = rows.slice(i + 1).find(s => s.is_received !== false);
+    const ms = rttHalfMs(next?.tx_rtt_ms);
+    return ms === undefined ? r : { ...r, delay_ms: ms, delay_source: 'rtt' };
+  });
+
 export default function DashboardPage() {
   const [sf]                        = useState<SF>('SF9');
   const [distanceM]                 = useState(100);
@@ -305,8 +331,11 @@ export default function DashboardPage() {
     lastDedupeKeyRef.current = dedupeKey;
 
     // ── Guard delay tidak wajar (>5 s mustahil untuk LoRa) ──
+    // 0 ms juga tidak sah di sini (airtime LoRa 30–70 ms) — lihat
+    // withMeasuredDelay(). Selama RTT paket berikutnya belum tiba, delaynya
+    // dikosongkan, bukan digambar 0.
     const delayValid = p.delay_source !== 'invalid'
-      && p.delay_ms >= 0 && p.delay_ms < 5000;
+      && p.delay_ms > 0 && p.delay_ms < 5000;
 
     // ══════════════════════════════════════════════════════════════════
     // PENGUJIAN 50 SLOT SEQ TX — direkam dari aliran realtime yang sedang jalan.
@@ -361,8 +390,10 @@ export default function DashboardPage() {
 
         // Array.from (bukan slice) — kalau slot terakhir hilang, panjang array
         // ref hanya sampai slot terisi terakhir; slice akan memotong baris ke-50.
-        const rows: ExportRow[] = Array.from({ length: scanned },
-          (_, i) => slots[i] ?? emptyRow(i + 1));
+        // withMeasuredDelay: slot yang delaynya 0 diisi dari RTT paket berikutnya
+        // (lihat helper di atas) supaya tidak ada baris "delay 0" di tabel/grafik.
+        const rows: ExportRow[] = withMeasuredDelay(Array.from({ length: scanned },
+          (_, i) => slots[i] ?? emptyRow(i + 1)));
         // Grafik: titik tetap ada untuk SETIAP slot (garis RSSI/SNR/delay putus di
         // slot hilang lewat nilai kosong, kurva loss tetap naik bertahap). Delay
         // paket yang sumbernya tidak terukur dikosongkan agar tidak ada lonjakan.
@@ -373,6 +404,8 @@ export default function DashboardPage() {
           }
           const pt = pointFromRow(row, l);
           if (row.packet_id === currentSlot && !delayValid) pt.delay = undefined;
+          // 0 ms bukan hasil ukur — jangan digambar sebagai titik nol.
+          if (!(row.delay_ms > 0)) pt.delay = undefined;
           return pt;
         });
 
@@ -454,7 +487,20 @@ export default function DashboardPage() {
       const next = [...prev, point];
       return next.length > MAX_CHART ? next.slice(-MAX_CHART) : next;
     });
-    setTableData(prev => [row, ...prev].slice(0, MAX_CHART));
+    // Baris delay 0 dari paket SEBELUMNYA kini terukur: payload paket ini membawa
+    // RTT yang diukur jam TX untuk paket itu (lihat withMeasuredDelay). Tanpa ini
+    // tabel bergulir menyimpan 0-nya selamanya.
+    const prevHalf = rttHalfMs(row.tx_rtt_ms);
+    setTableData(prev => {
+      const next = [row, ...prev].slice(0, MAX_CHART);
+      const older = next[1] as ExportRow | undefined;
+      if (prevHalf !== undefined && older
+        && older.is_received !== false && older.delay_ms === 0) {
+        const patched: ExportRow = { ...older, delay_ms: prevHalf, delay_source: 'rtt' };
+        next[1] = patched;
+      }
+      return next;
+    });
   }, []);
 
   useEffect(() => {
@@ -685,7 +731,7 @@ export default function DashboardPage() {
     const metaSf   = lastFilled?.spreading_factor ?? lastMetaRef.current.sf;
     const metaDist = lastFilled?.distance_m ?? lastMetaRef.current.distance_m;
     const metaBw   = lastFilled?.bandwidth_khz ?? lastMetaRef.current.bandwidth_khz;
-    const src: ExportRow[] = isTestFile
+    const srcRaw: ExportRow[] = isTestFile
       ? Array.from({ length: windowSlots }, (_, i) => testSlots[i] ?? {
           id: 0, created_at: '', node_id: '',
           soil_saturation: 0, vibration_freq: 0, tilt_angle: 0,
@@ -695,6 +741,9 @@ export default function DashboardPage() {
           tx_seq: baseSeq + i + 1,
         } as ExportRow)
       : (exportLogRef.current.length > 0 ? exportLogRef.current : tableData as ExportRow[]);
+    // Delay 0 ms → diisi RTT/2 paket berikutnya (lihat withMeasuredDelay). Baris
+    // yang RTT-nya belum tersedia tetap 0 di sini; selnya dikosongkan di bawah.
+    const src: ExportRow[] = withMeasuredDelay(srcRaw);
 
     // "Seharusnya": versi pengujian = slot yang sudah dilewati (jendelanya tetap
     // 50 transmisi, jadi slot 50 → 50/50 syarat maksimal). Versi realtime tetap
@@ -770,39 +819,19 @@ export default function DashboardPage() {
       'Sudut acuan (deg)', 'Sudut terukur (deg)', 'Delta sudut (deg)',
       'Status', 'BW (kHz)'];
 
-    // ── Delay yang ditulis ke CSV, dengan satu koreksi ──────────────────
-    // 0 ms tidak pernah bisa jadi hasil ukur di jalur ini: airtime LoRa saja
-    // 30–70 ms, jadi "0" selalu berarti paket itu dipakai RX sebagai titik nol
-    // kalibrasi (offset jam TX↔RX hanya hidup di RAM, hilang saat gateway
-    // restart di tengah pengujian) — atau offset-nya meleset lalu selisihnya
-    // dijepit ke 0. Nilai aslinya tetap bisa dilaporkan: payload paket
-    // BERIKUTNYA membawa RTT yang diukur jam TX untuk paket ini, dan RTT/2
-    // itulah taksiran satu arah yang dipakai RX sendiri sebagai offset absolut,
-    // jadi angkanya sebanding dengan baris lain. Sumber ditulis "rtt" supaya
-    // asalnya jujur; kalau RTT-nya tidak ada, sel dibiarkan KOSONG — lebih baik
-    // bolong daripada angka palsu.
-    const rttForRow = (i: number): number | undefined => {
-      for (let k = i + 1; k < src.length; k++) {
-        const s = src[k] as ExportRow;
-        if (s.is_received === false) continue;
-        const v = s.tx_rtt_ms;
-        return typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 5000 ? v : undefined;
-      }
-      return undefined;
-    };
-    const effDelay = (i: number, r: ExportRow) => {
-      const source = r.delay_source ?? '';
-      if (r.delay_ms === 0) {
-        const rtt = rttForRow(i);
-        if (rtt !== undefined) return { cell: String(Math.round(rtt / 2)), source: 'rtt', ms: rtt / 2 };
-        return { cell: '', source, ms: undefined };
-      }
-      return { cell: num(r.delay_ms), source, ms: r.delay_ms };
+    // ── Delay yang ditulis ke CSV ───────────────────────────────────────
+    // Baris delay 0 sudah diisi RTT/2 paket berikutnya oleh withMeasuredDelay()
+    // di atas. Sisa 0 = RTT-nya memang tidak ada (paket berikutnya juga hilang):
+    // sel Delay dikosongkan, sekalian t_kirim-nya — t_terima − 0 akan tampak
+    // seperti paket yang tiba seketika. Sumber ditulis apa adanya dari RX.
+    const effDelay = (r: ExportRow) => {
+      const ms = r.delay_ms > 0 ? r.delay_ms : undefined;
+      return { cell: ms === undefined ? '' : num(ms), source: r.delay_source ?? '', ms };
     };
     const rows = src.map((r, i) => {
       const e = r as ExportRow;
       const rxIso = r.created_at ?? '';
-      const eff = effDelay(i, e);
+      const eff = effDelay(e);
       const txIso = txISO(rxIso, eff.ms);
       const [rxDate, rxTime] = splitISO(rxIso);
       const [txDate, txTime] = splitISO(txIso);
