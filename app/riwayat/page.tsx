@@ -85,6 +85,34 @@ function fromInputValue(s: string): Date {
   return new Date(`${s}T12:00:00+07:00`);
 }
 
+const CSV_TIME_FMT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Jakarta',
+  year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit',
+  fractionalSecondDigits: 3,
+  hourCycle: 'h23',
+});
+
+/**
+ * Stempel waktu kolom pertama CSV: `2026-12-02 21:42:49.338 WIB`.
+ *
+ * Sengaja formatToParts, bukan toLocaleString('id-ID'): locale id-ID memberi
+ * `02/12/2026, 21.42.49` — ada koma di tengah, yang memecah barisnya jadi kolom
+ * tambahan dan seluruh tabel jadi tidak lurus. Sufiks " WIB" juga bukan hiasan:
+ * tanpa teks tambahan, Excel mengubah `21:42:49.338` jadi nilai waktu lalu
+ * membuang milidetiknya.
+ */
+function csvTime(iso: string): string {
+  const p: Record<string, string> = {};
+  for (const part of CSV_TIME_FMT.formatToParts(new Date(iso))) p[part.type] = part.value;
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}.${p.fractionalSecond ?? '000'} WIB`;
+}
+
+/** Kutip setiap field supaya nilai berkoma tidak memecah kolom. */
+function csvLine(fields: string[]): string {
+  return fields.map((f) => `"${f.replace(/"/g, '""')}"`).join(',');
+}
+
 export default function RiwayatPage() {
   const [alerts, setAlerts] = useState<Item[]>([]);
   const [ready, setReady] = useState(false);
@@ -164,24 +192,15 @@ export default function RiwayatPage() {
   );
 
   function exportCSV() {
-    if (alerts.length === 0) return;
-    const sorted = [...alerts].sort(
-      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    if (dayItems.length === 0) return;
+    const header = csvLine(['Waktu (WIB)', 'Level', 'Keterangan']);
+    const lines = dayItems.map((a) =>
+      csvLine([csvTime(a.created_at), LEVEL_TITLE[a.level], a.message])
     );
-    const header = 'Waktu (WIB),Level,Keterangan';
-    const lines = sorted.map((a) => {
-      const waktu = new Date(a.created_at).toLocaleString('id-ID', {
-        timeZone: 'Asia/Jakarta',
-        year: 'numeric', month: '2-digit', day: '2-digit',
-        hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
-      });
-      const pesan = a.message.replace(/"/g, '""');
-      return `${waktu},"${LEVEL_TITLE[a.level]}","${pesan}"`;
-    });
     const csv = '\ufeff' + [header, ...lines].join('\r\n');
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-    link.download = `ladet-riwayat-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `ladet-riwayat-${toInputValue(selected)}.csv`;
     link.click();
     URL.revokeObjectURL(link.href);
   }
@@ -270,7 +289,7 @@ export default function RiwayatPage() {
             <button
               type="button"
               onClick={exportCSV}
-              disabled={alerts.length === 0}
+              disabled={dayItems.length === 0}
               className="rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-40 disabled:cursor-not-allowed px-3 py-2 text-xs font-bold text-white transition-colors"
             >
               ⬇ Unduh CSV
