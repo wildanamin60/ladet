@@ -8,9 +8,10 @@ sebagai **slave** dan TX hanya membaca lewat **RS485 (Modbus RTU)**.
 ```
 
 - Baud **9600 8N1**, slave ID **1**, fungsi **0x03** (read holding registers).
-- Data dibaca 1 transaksi (10 register), ±20 byte. Pada 9600 baud itu ±21 ms —
-  di bawah 1 % dari `PACKET_INTERVAL` 2000 ms.
-- Firmware: `firmware/ladet-slave-sensor/` dan `firmware/ladet-tx-realtime-master/`.
+- Data dibaca 1 transaksi (11 register), ±23 byte. Pada 9600 baud itu ±24 ms —
+  di bawah 1,5 % dari `PACKET_INTERVAL` 2000 ms.
+- Firmware master: `firmware/ladet-tx-realtime-master/` (mode realtime) dan
+  `firmware/ladet-tx-skripsi-master/` (mode skripsi, LoRa 433 MHz + ACK).
   Firmware RX **tidak berubah**: payload LoRa tetap `SAT=,DG=,DTH=,STATUS=`.
 
 ## Peta register
@@ -27,10 +28,16 @@ sebagai **slave** dan TX hanya membaca lewat **RS485 (Modbus RTU)**.
 | 7 | `REG_FLAGS` | uint16 | — | bit0 ADXL gagal, bit1 BNO gagal, bit2 tanah di luar batas |
 | 8 | `REG_UPTIME` | uint16 | detik | dibungkus di 65535 |
 | 9 | `REG_VERSION` | uint16 | — | versi firmware slave (`101` = v1.01) |
+| 10 | `REG_YAW` | int16 | ×100 | putaran kiri–kanan (yaw BNO055), −180..+180° |
 
 Nilai bertanda dikirim sebagai int16 di dalam register 16 bit, jadi master harus
 membacanya `(int16_t)getResponseBuffer(n) / 100.0f`. Jangkauan ±327.67 cukup
 untuk ±16 g dan ±180°.
+
+> [!IMPORTANT]
+> Peta register naik dari 10 → 11 saat `REG_YAW` ditambahkan. Slave dan master
+> **harus di-flash berpasangan**. Slave lama (10 register) akan menjawab
+> exception `0x02` (alamat register tidak valid) kalau master meminta 11.
 
 ## Pin
 
