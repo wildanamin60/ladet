@@ -119,6 +119,40 @@ delete from public.ladet_alerts where id = 43;                    -- satu baris
 delete from public.ladet_alerts where created_at < now() - interval '30 days';
 ```
 
+## 8. Arsip sampel 10 detik (tabel `sensor_data`)
+
+Halaman **🗂 Data** di panel engineer membaca tabel `sensor_data`. Tabel itu
+diisi oleh **firmware RX realtime**, maksimal satu baris tiap 10 detik
+(`SAMPLE_LOG_MS`), dan dipakai untuk dua hal:
+
+- dataset jangka panjang — diunduh sebagai CSV harian;
+- cadangan halaman warga — kalau RX/MQTT sedang tidak mengalir, halaman utama
+  masih bisa menampilkan pembacaan terakhir dari database.
+
+Kalau `schema.sql` di atas sudah dijalankan, tabel dan policy-nya sudah ikut
+dibuat. Cek di **Table Editor**: `sensor_data` ada dan mulai terisi selama RX
+realtime menyala.
+
+Perkiraan isi (perekaman 10 detik):
+
+| Rentang | Baris | Ukuran |
+|---|---|---|
+| 1 hari | ± 8.640 | ± 2 MB |
+| 1 bulan | ± 259.000 | ± 65 MB |
+
+Kuota free tier 500 MB, jadi tanpa pernah dihapus tabel ini penuh dalam
+± 7 bulan. Karena itu rutinkannya: **unduh CSV harian, lalu hapus tanggal itu**.
+
+1. Buka `/data`, pilih tanggal, tunggu jumlah sampel muncul.
+2. **⬇ Unduh CSV** — simpan ke Drive.
+3. **🗑 Hapus tanggal ini** — database kembali kurus.
+
+> [!WARNING]
+> RX tidak punya penyimpanan lokal: sampel selama WiFi RX putus **hilang** dan
+> tidak diantre ulang. Lubang seperti itu wajar muncul di dataset dan sebaiknya
+> dicatat apa adanya. Perekaman juga hanya berjalan di jalur **realtime** —
+> RX skripsi tidak menulis ke `sensor_data`.
+
 ---
 
 ## Yang perlu diketahui
@@ -127,8 +161,8 @@ delete from public.ladet_alerts where created_at < now() - interval '30 days';
 |---|---|
 | Kunci ada di firmware | Siapa pun yang memegang board bisa membaca anon key. Dengan aturan di `schema.sql`, kunci itu bisa **menambah**, **membaca**, dan (sejak tombol hapus ada) **menghapus** baris riwayat — tetapi tidak bisa mengubahnya. Kalau nanti dipakai sungguhan, ganti policy hapus menjadi `to authenticated`. |
 | Kalau internet mati | POST gagal, peringatan tetap tersimpan di `ladet/alert/log` (MQTT retained) dan terkirim ke Telegram. Tidak ada antrean ulang. |
-| Loop sempat terhenti | Kirim Telegram + POST database masing-masing bisa memblokir ±2,5 detik. Selama itu 1–2 paket LoRa terlewat. Ini hanya terjadi saat level berubah, bukan terus-menerus. |
-| Biaya | Free tier Supabase: 500 MB database. Satu peringatan ±120 byte → puluhan ribu baris masih aman. |
+| Loop sempat terhenti | Kirim Telegram + POST database masing-masing bisa memblokir ±2,5 detik. Selama itu 1–2 paket LoRa terlewat. Peringatan hanya saat level berubah; arsip sampel 10 detik sengaja diberi jarak jauh lebih longgar dari kiriman TX yang 2 detik, jadi sampel tetap biasanya dapat. |
+| Biaya | Free tier Supabase: 500 MB database. Satu peringatan ±120 byte; satu sampel ±250 byte termasuk indeks. Peringatan saja: puluhan ribu baris masih aman. Sampel 10 detik: ± 65 MB/bulan — wajib dihapus per tanggal lewat `/data`. |
 | Heartbeat harian | RX menulis 1 baris ke `ladet_heartbeat` tiap 24 jam (saat boot juga). Isinya uptime, sisa heap, alasan reset terakhir, RSSI WiFi, dan umur paket terakhir — cukup untuk tahu perangkat hidup atau reboot sendiri tanpa ke lapangan. |
 | Project bisa di-pause | Supabase free tier mem-pause project yang 7 hari tanpa aktivitas. Heartbeat harian mencegahnya. Kalau project telanjur ter-pause, buka dashboard → **Restore project**. |
 | Backup | Free tier tidak punya point-in-time recovery. Unduh CSV dari `/riwayat` (atau **Table Editor → Export**) sebulan sekali, simpan di Drive. |

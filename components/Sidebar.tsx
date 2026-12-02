@@ -6,6 +6,7 @@ import { logout } from '@/lib/auth';
 
 const NAV = [
   { href: '/dashboard',  label: 'Dashboard',  icon: '📊', desc: 'Data real-time' },
+  { href: '/data',       label: 'Data',       icon: '🗂', desc: 'Unduh & hapus' },
   { href: '/analisis',   label: 'Analisis',   icon: '📈', desc: 'QoS & skenario' },
   { href: '/pengaturan', label: 'Referensi',  icon: '📚', desc: 'Topik & ambang' },
 ];

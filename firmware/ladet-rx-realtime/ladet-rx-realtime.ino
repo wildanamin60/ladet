@@ -98,6 +98,7 @@ const char* TX_ONLINE_TOPIC = "ladet/tx/online";
 #define RADIO_COOLDOWN_MS   5000UL
 #define TX_OFFLINE_MS       15000UL  // TX dianggap offline jika > 15 detik sunyi
 #define HEARTBEAT_DB_MS     86400000UL  // heartbeat ke database tiap 24 jam
+#define SAMPLE_LOG_MS       10000UL  // arsip sampel ke database tiap 10 detik
 
 // =====================================================
 // GLOBAL STATE
@@ -115,6 +116,7 @@ unsigned long lastLoRaRxMs        = 0;
 unsigned long lastHeartbeatMs     = 0;
 unsigned long lastHeartbeatDbMs   = 0;
 unsigned long heartbeatDbNextMs   = 60000UL;  // percobaan pertama 1 menit setelah boot
+unsigned long lastSampleLogMs     = 0;
 unsigned long lastRadioCheckMs    = 0;
 unsigned long lastRadioRecoverMs  = 0;
 bool radioEverHeard               = false;
@@ -512,6 +514,23 @@ bool pushHeartbeatSupabase() {
   return supabasePost("/rest/v1/ladet_heartbeat", body);
 }
 
+// Arsip sampel untuk dataset. TX mengirim tiap 2 detik, jadi cukup dipangkas
+// di sini — jalur monitor tetap 2 detik, tidak ada yang diperlambat.
+// Ditulis RX (bukan browser) supaya perekaman jalan walau dashboard ditutup.
+bool pushSampleSupabase(const SensorData& d, int level) {
+  char body[224];
+  int len = snprintf(body, sizeof(body),
+                     "{\"node_id\":\"LADET-TX\",\"soil_saturation\":%.2f,"
+                     "\"vibration_freq\":%.3f,\"tilt_angle\":%.2f,\"vbat\":%.2f,"
+                     "\"status_level\":\"%s\",\"rssi\":%d,\"snr\":%.2f,"
+                     "\"spreading_factor\":\"SF%d\",\"bandwidth_khz\":%d}",
+                     d.sat * 100.0f, d.dg, d.dth, d.vbat,
+                     LEVEL_NAME[level], d.rssi, d.snr,
+                     LORA_SF, (int)(LORA_BW / 1000.0f));
+  if (len <= 0 || len >= (int)sizeof(body)) return false;
+  return supabasePost("/rest/v1/sensor_data", body);
+}
+
 void pushAlertLog(int level, const SensorData& d) {
   if (level <= 0) return;
   if (alertLogCount >= ALERT_LOG_MAX) {
@@ -789,6 +808,13 @@ void handleLoRaPacket(int packetSize) {
   lcdTilt  = d.dth;
 
   publishRealtimeMQTT(d);
+
+  // Arsip sampel ke database, maksimal 1× per SAMPLE_LOG_MS. Bukan pengganti
+  // monitor realtime: LCD, relay, buzzer, dan MQTT tetap 2 detik.
+  if (millis() - lastSampleLogMs >= SAMPLE_LOG_MS) {
+    lastSampleLogMs = millis();
+    pushSampleSupabase(d, level);
+  }
 }
 
 // =====================================================

@@ -35,6 +35,7 @@ export interface SensorData {
   soil_saturation: number;          // % — SEN0308
   vibration_freq: number;           // Δg — ADXL345 (delta getaran)
   tilt_angle: number;               // ° — BNO055
+  vbat?: number | null;             // V — hanya diisi jalur realtime
   rssi: number;
   snr: number;
   delay_ms: number;
@@ -42,90 +43,77 @@ export interface SensorData {
   is_received: boolean;
   status_level: 'aman' | 'hati-hati' | 'waspada' | 'bahaya';
   spreading_factor: 'SF7' | 'SF9' | 'SF12';
+  bandwidth_khz?: number | null;
   distance_m: number;
 }
 
-export interface PacketLog {
-  id?: number;
-  created_at?: string;
-  packet_id: number;
-  sent_at: string;
-  received_at: string;
-  is_received: boolean;
-  spreading_factor: 'SF7' | 'SF9' | 'SF12';
-  distance_m: number;
-  delay_ms: number;
+// ── Helper sensor_data (halaman /data) ───────────────────────────────────────
+
+/**
+ * Batas satu hari menurut WIB (UTC+7, tanpa DST) dalam bentuk ISO/UTC, supaya
+ * penyaringan di database tidak bergantung pada zona waktu perangkat.
+ */
+function wibDayBounds(dayIso: string): { fromIso: string; toIso: string } {
+  const start = new Date(`${dayIso}T00:00:00+07:00`);
+  const end = new Date(start.getTime() + 86_400_000);
+  return { fromIso: start.toISOString(), toIso: end.toISOString() };
 }
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-export async function insertSensorData(data: Omit<SensorData, 'id' | 'created_at'>) {
-  if (!SUPABASE_ENABLED) return;
-  const { error } = await supabase.from('sensor_data').insert(data);
-  if (error) console.warn('[Supabase] insertSensorData:', error.message);
+/**
+ * Ambil SELURUH baris `sensor_data` pada satu hari (WIB).
+ *
+ * Supabase membatasi 1.000 baris per permintaan, sedangkan perekaman 10 detik
+ * menghasilkan ± 8.640 baris/hari — jadi diambil bertahap sampai habis.
+ * Batas 40 halaman (40.000 baris) hanya pengaman supaya tidak pernah berjalan
+ * tanpa ujung kalau ada data nyasar.
+ */
+export async function fetchSensorDataForDay(dayIso: string): Promise<SensorData[]> {
+  if (!SUPABASE_ENABLED) return [];
+  const { fromIso, toIso } = wibDayBounds(dayIso);
+  const out: SensorData[] = [];
+  for (let page = 0; page < 40; page++) {
+    const { data, error } = await supabase
+      .from('sensor_data')
+      .select('*')
+      .gte('created_at', fromIso)
+      .lt('created_at', toIso)
+      .order('created_at', { ascending: true })
+      .range(page * 1000, page * 1000 + 999);
+    if (error) {
+      console.warn('[Supabase] fetchSensorDataForDay:', error.message);
+      break;
+    }
+    const rows = (data ?? []) as SensorData[];
+    out.push(...rows);
+    if (rows.length < 1000) break;
+  }
+  return out;
 }
 
-export async function fetchLatestSensorData(
-  limit = 50,
-  sf?: 'SF7' | 'SF9' | 'SF12',
-  distanceM?: number
-) {
-  if (!SUPABASE_ENABLED) return [] as SensorData[];
-  let query = supabase
-    .from('sensor_data')
-    .select('*')
-    .order('created_at', { ascending: false })
-    .limit(limit);
-  if (sf)        query = query.eq('spreading_factor', sf);
-  if (distanceM) query = query.eq('distance_m', distanceM);
-  const { data, error } = await query;
-  if (error) console.warn('[Supabase] fetchLatestSensorData:', error.message);
-  return (data ?? []) as SensorData[];
-}
-
-export async function fetchSensorDataByScenario(
-  sf: 'SF7' | 'SF9' | 'SF12',
-  distanceM: number,
-  limit = 50
-) {
-  if (!SUPABASE_ENABLED) return [] as SensorData[];
+/**
+ * Hapus seluruh baris `sensor_data` pada satu hari (WIB).
+ *
+ * Panggil hanya kalau harinya memang berisi baris: `delete` yang tidak
+ * mengenai apa pun membalas "0 baris" persis seperti penolakan policy, jadi
+ * pesan galatnya menyesatkan bila dipakai pada hari kosong.
+ */
+export async function deleteSensorDataForDay(dayIso: string): Promise<string | null> {
+  if (!SUPABASE_ENABLED) return null;
+  const { fromIso, toIso } = wibDayBounds(dayIso);
   const { data, error } = await supabase
     .from('sensor_data')
-    .select('*')
-    .eq('spreading_factor', sf)
-    .eq('distance_m', distanceM)
-    .order('created_at', { ascending: true })
-    .limit(limit);
-  if (error) console.warn('[Supabase] fetchSensorDataByScenario:', error.message);
-  return (data ?? []) as SensorData[];
-}
-
-export async function fetchAllScenarioStats() {
-  if (!SUPABASE_ENABLED) return [] as Pick<SensorData, 'spreading_factor' | 'distance_m' | 'rssi' | 'snr' | 'delay_ms' | 'is_received'>[];
-  const { data, error } = await supabase
-    .from('sensor_data')
-    .select('spreading_factor, distance_m, rssi, snr, delay_ms, is_received');
-  if (error) console.warn('[Supabase] fetchAllScenarioStats:', error.message);
-  return (data ?? []) as Pick<SensorData, 'spreading_factor' | 'distance_m' | 'rssi' | 'snr' | 'delay_ms' | 'is_received'>[];
-}
-
-export async function insertPacketLog(log: Omit<PacketLog, 'id' | 'created_at'>) {
-  if (!SUPABASE_ENABLED) return;
-  const { error } = await supabase.from('packet_log').insert(log);
-  if (error) console.warn('[Supabase] insertPacketLog:', error.message);
-}
-
-export async function fetchPacketLog(sf?: 'SF7' | 'SF9' | 'SF12', distanceM?: number) {
-  if (!SUPABASE_ENABLED) return [] as PacketLog[];
-  let query = supabase
-    .from('packet_log')
-    .select('*')
-    .order('created_at', { ascending: true });
-  if (sf)        query = query.eq('spreading_factor', sf);
-  if (distanceM) query = query.eq('distance_m', distanceM);
-  const { data, error } = await query;
-  if (error) console.warn('[Supabase] fetchPacketLog:', error.message);
-  return (data ?? []) as PacketLog[];
+    .delete()
+    .gte('created_at', fromIso)
+    .lt('created_at', toIso)
+    .select('id');
+  if (error) {
+    console.warn('[Supabase] deleteSensorDataForDay:', error.message);
+    return error.message;
+  }
+  if (!data || data.length === 0) {
+    return 'ditolak database (0 baris terhapus) — policy DELETE sensor_data belum ada, jalankan supabase/schema.sql';
+  }
+  return null;
 }
 
 // ── Riwayat peringatan (ditulis oleh firmware RX) ────────────────────────────

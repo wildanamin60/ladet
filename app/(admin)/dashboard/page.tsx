@@ -10,7 +10,6 @@ import { formatTimeWIB, calculatePacketLoss } from '@/lib/calculations';
 import { normalizeLevel, soilLevel, vibrationLevel, tiltLevel } from '@/lib/thresholds';
 import { generateDemoPayload, generateDemoHistory, resetDemoSequence } from '@/lib/demo';
 import { getMqttClient, parsePayload, DEFAULT_MQTT_CONFIG, LADET_TOPICS, CONFIG_STATUS_TOPIC, parseConfigStatus, type ConfigStatus, type SF, RX_ONLINE_TOPIC, TX_ONLINE_TOPIC, RX_STATUS_TOPIC, parseRxHealth, type RxHealth, publishDistance } from '@/lib/mqtt';
-import { insertSensorData } from '@/lib/supabase';
 import type { LadetPayload } from '@/lib/mqtt';
 import type { SensorData } from '@/lib/supabase';
 import type { ChartPoint } from '@/components/RealtimeChart';
@@ -304,21 +303,6 @@ export default function DashboardPage() {
          p.rssi, p.snr, p.delay_ms].join('|');
     if (dedupeKey === lastDedupeKeyRef.current) return;
     lastDedupeKeyRef.current = dedupeKey;
-
-    // ── Arsip permanen (Supabase) — realtime maupun pengujian ──
-    if (process.env.NEXT_PUBLIC_SUPABASE_URL) {
-      insertSensorData({
-        node_id: p.node_id,
-        soil_saturation: p.soil_saturation,
-        vibration_freq: p.vibration_freq,
-        tilt_angle: p.tilt_angle,
-        rssi: p.rssi, snr: p.snr, delay_ms: p.delay_ms,
-        packet_id: p.packet_id, is_received: true,
-        status_level: p.level,
-        spreading_factor: p.spreading_factor,
-        distance_m: p.distance_m,
-      });
-    }
 
     // ── Guard delay tidak wajar (>5 s mustahil untuk LoRa) ──
     const delayValid = p.delay_source !== 'invalid'
