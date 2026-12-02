@@ -29,7 +29,7 @@ const WIB_FMT = new Intl.DateTimeFormat('en-CA', {
  * Milidetik wajib ada: delay di jalur realtime hanya puluhan–ratusan ms, jadi
  * dengan resolusi detik `t_kirim` dan `t_terima` tampil sama persis dan kolom
  * Delay seolah-olah tidak nyambung. Format ini sama dengan CSV skripsi
- * (`12:31:42.220 WIB`), hanya tanpa sufiks karena kolomnya sudah berlabel WIB.
+ * (`12:31:42.220 WIB`) — csvRow() tetap menambah sufiks " WIB" ke tiap jam.
  *
  * Sengaja memakai formatToParts, bukan toLocaleString: keluaran locale id-ID
  * berbentuk `07/12/2025, 15.41.29` — mengandung koma, yang kalau ditulis ke
