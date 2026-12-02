@@ -135,7 +135,7 @@ unsigned long telegramRetryMs       = 10000UL;
 
 // Peringatan terakhir, dikirim retained ke broker supaya dashboard langsung
 // menampilkan kejadian walau baru dibuka. Riwayat lengkap ada di Supabase.
-#define ALERT_LOG_MAX 1
+#define ALERT_LOG_MAX 10
 const char* ALERT_LOG_TOPIC = "ladet/alert/log";
 
 struct AlertLogEntry {
@@ -538,7 +538,8 @@ void publishAlertLog() {
     o["g"] = alertLog[i].dg;
     o["d"] = alertLog[i].dth;
   }
-  char buf[256];
+  // 10 entri × ±70 byte; static supaya tidak memakan stack loopTask.
+  static char buf[1024];
   size_t len = serializeJson(doc, buf, sizeof(buf));
   if (len > 0 && len < sizeof(buf)) {
     mqttClient.publish(ALERT_LOG_TOPIC, buf, true);

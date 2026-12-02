@@ -5,7 +5,8 @@ import Link from 'next/link';
 import { formatTimeWIB } from '@/lib/calculations';
 import { FIRMWARE_THRESHOLDS, applyCalibration } from '@/lib/thresholds';
 import { getMqttClient, parsePayload, DEFAULT_MQTT_CONFIG, LADET_TOPICS, RX_ONLINE_TOPIC } from '@/lib/mqtt';
-import { supabase, SUPABASE_ENABLED } from '@/lib/supabase';
+import { supabase, SUPABASE_ENABLED, fetchAlertHistory, type AlertRow } from '@/lib/supabase';
+import { loadAlertHistory, HISTORY_EVENT, recordLevel } from '@/lib/alertHistory';
 import type { LadetPayload } from '@/lib/mqtt';
 import type { SensorData } from '@/lib/supabase';
 import type { MqttClient } from 'mqtt';
@@ -70,19 +71,47 @@ async function fetchLatestSupabase(): Promise<LadetPayload | null> {
 
 
 
-async function fetchAlertsSupabase(): Promise<AlertItem[]> {
-  const { data, error } = await supabase
-    .from('sensor_data')
-    .select('status_level, created_at')
-    .neq('status_level', 'aman')
-    .order('created_at', { ascending: false })
-    .limit(10);
-  if (error || !data) return [];
-  return (data as { status_level: Level; created_at: string }[]).map((r) => ({
-    level: r.status_level,
-    message: ALERT_MESSAGE[r.status_level],
-    created_at: r.created_at,
+/**
+ * Kunci dedupe: level + menit kejadian dalam epoch.
+ * Memakai epoch (bukan potongan string) supaya entri dari RX (WIB, +07:00)
+ * dan dari Supabase (UTC, +00:00) untuk kejadian yang sama tetap dianggap satu.
+ */
+function alertKey(a: { level: string; created_at: string }): string {
+  const t = new Date(a.created_at).getTime();
+  return `${a.level}|${Number.isFinite(t) ? Math.floor(t / 60_000) : a.created_at.slice(0, 16)}`;
+}
+
+function rowToItem(r: AlertRow): AlertItem {
+  const raw = (r.level_name ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-');
+  const level: Level =
+    raw === 'aman' || raw === 'hati-hati' || raw === 'waspada' || raw === 'bahaya' ? raw : 'waspada';
+  return { level, message: ALERT_MESSAGE[level], created_at: r.created_at };
+}
+
+/**
+ * Riwayat yang sama di semua perangkat.
+ *
+ * Sumbernya dua, sama seperti halaman /riwayat:
+ *   1. `ladet_alerts` di Supabase — arsip 24/7, identik untuk semua orang.
+ *   2. localStorage — diisi `AlertRecorder` (root layout) dari topik retained
+ *      `ladet/alert/log`, jadi perangkat baru tetap melihat peringatan terakhir
+ *      walau Supabase belum diaktifkan.
+ */
+async function loadSharedAlerts(): Promise<AlertItem[]> {
+  const local: AlertItem[] = loadAlertHistory().map(({ level, message, created_at }) => ({
+    level, message, created_at,
   }));
+
+  let merged = local;
+  if (SUPABASE_ENABLED) {
+    const remote = (await fetchAlertHistory()).map(rowToItem);
+    const seen = new Set(remote.map(alertKey));
+    merged = [...remote, ...local.filter((a) => !seen.has(alertKey(a)))];
+  }
+
+  return merged
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+    .slice(0, 10);
 }
 
 function emptyPayload(): LadetPayload {
@@ -164,6 +193,25 @@ export default function HomePage() {
     return () => clearInterval(id);
   }, []);
 
+  // Riwayat peringatan: tampilkan yang SUDAH ADA sejak halaman dibuka, bukan
+  // hanya kejadian selama tab ini hidup. Tanpa ini, perangkat yang baru pertama
+  // membuka situs selalu melihat "Tidak ada peringatan" walau riwayat di
+  // perangkat lain penuh.
+  useEffect(() => {
+    let cancelled = false;
+    const sync = () => {
+      void loadSharedAlerts().then((list) => {
+        if (!cancelled) setAlerts(list);
+      });
+    };
+    sync();
+    window.addEventListener(HISTORY_EVENT, sync);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(HISTORY_EVENT, sync);
+    };
+  }, []);
+
   // MQTT real-time connection (like Dashboard Engineer)
   useEffect(() => {
     console.log('[MQTT Home] useEffect triggered, IS_DEMO:', IS_DEMO);
@@ -233,27 +281,13 @@ export default function HomePage() {
       lastMqttAtRef.current = Date.now();
       setConnected(true);
 
-      // ─ Riwayat peringatan dari MQTT ──
-      // Sebelumnya daftar ini HANYA diisi lewat polling Supabase, sehingga saat
-      // halaman berjalan dengan data MQTT (Supabase belum dikonfigurasi) daftar
-      // peringatan selalu kosong. Sekarang transisi level dari payload MQTT
-      // langsung dicatat, jadi notifikasi tetap muncul tanpa Supabase.
-      const lvl = merged.level;
-      if (lvl !== prevLevelRef.current) {
-        prevLevelRef.current = lvl;
-        if (lvl !== 'aman') {
-          setAlerts(prev => [
-            {
-              level: lvl,
-              message: ALERT_MESSAGE[lvl] ?? 'Peringatan',
-              created_at: new Date().toISOString(),
-            },
-            ...prev,
-          ].slice(0, 10));
-
-          // Notifikasi Telegram otomatis ditangani langsung oleh firmware RX (24/7)
-          // agar tetap terkirim saat web tidak dibuka dan tidak terjadi pesan ganda.
-        }
+      // ─ Riwayat peringatan ──
+      // Transisi level disimpan lewat `recordLevel`: ia mengabaikan level yang
+      // sama (BAHAYA 10 menit ≠ ratusan baris) dan menyiarkan HISTORY_EVENT
+      // sehingga daftar di halaman ini ikut diperbarui.
+      if (merged.level !== prevLevelRef.current) {
+        prevLevelRef.current = merged.level;
+        recordLevel(merged.level);
       }
     };
 
@@ -312,8 +346,10 @@ export default function HomePage() {
           setConnected(false);
           setLastDataAt(null);
         }
-        const al = await fetchAlertsSupabase();
-        if (!cancelled) { setAlerts(al); }
+        if (SUPABASE_ENABLED) {
+          const al = await loadSharedAlerts();
+          if (!cancelled) setAlerts(al);
+        }
       } catch {
         if (!cancelled) { setConnected(false); setLastDataAt(null); }
       }
@@ -466,7 +502,7 @@ export default function HomePage() {
 
 
         <a
-          href="https://t.me/ladetklungkung"
+          href="https://t.me/ladetklungkungsigapcare"
           target="_blank"
           rel="noopener noreferrer"
           className="w-full flex items-center gap-3 text-left text-white transition-colors backdrop-blur-md border shadow-lg"
