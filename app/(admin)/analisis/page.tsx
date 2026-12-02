@@ -94,7 +94,11 @@ function aggregate(rows: Row[], p: Partial<LadetPayload>): Row[] {
   const gap = Math.max(0, p.seq_gap ?? 0);
   const sent = row.packetSent + 1 + gap;
   const loss = sent > 0 ? ((sent - recv) / sent) * 100 : 0;
-  const delayValid = p.delay_source !== 'invalid' && typeof p.delay_ms === 'number';
+  // 0 ms bukan hasil ukur di jalur ini (airtime LoRa 30–70 ms): RX memakainya
+  // sebagai titik nol kalibrasi, jadi kalau ikut dirata-ratakan nilai Delay Avg
+  // Bab 4 akan tertarik turun oleh sampel yang sebenarnya tidak terukur.
+  const delayValid = p.delay_source !== 'invalid'
+    && typeof p.delay_ms === 'number' && p.delay_ms > 0;
 
   const next: Row = {
     ...row,
