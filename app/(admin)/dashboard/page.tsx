@@ -769,42 +769,10 @@ export default function DashboardPage() {
       'Getaran acuan (g)', 'Getaran terukur (g)', 'Delta getaran (g)',
       'Sudut acuan (deg)', 'Sudut terukur (deg)', 'Delta sudut (deg)',
       'Status', 'BW (kHz)'];
-
-    // ── Delay yang ditulis ke CSV, dengan satu koreksi ──────────────────
-    // "0 ms + sumber clock-rel" bukan hasil ukur, melainkan paket yang barusan
-    // dipakai RX sebagai titik nol kalibrasi: offset jam TX↔RX hanya ada di RAM,
-    // jadi gateway restart di tengah pengujian menghapusnya dan paket pertama
-    // sesudahnya otomatis bernilai 0 (grafik pun mengosongkannya, lihat
-    // delayValid). Padahal nilainya ada: payload paket BERIKUTNYA membawa RTT
-    // yang diukur jam TX untuk paket ini, dan RTT/2 itulah taksiran satu arah
-    // yang dipakai RX sendiri sebagai offset absolut — jadi angkanya sebanding
-    // dengan baris lain. Sumber tetap ditulis "rtt" supaya asalnya jujur; kalau
-    // RTT tidak ada, sel dibiarkan KOSONG — lebih baik bolong daripada angka
-    // palsu.
-    const rttForRow = (i: number): number | undefined => {
-      for (let k = i + 1; k < src.length; k++) {
-        const s = src[k] as ExportRow;
-        if (s.is_received === false) continue;
-        const v = s.tx_rtt_ms;
-        return typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 5000 ? v : undefined;
-      }
-      return undefined;
-    };
-    const effDelay = (i: number, r: ExportRow) => {
-      const ms = r.delay_ms;
-      const source = r.delay_source ?? '';
-      if (ms === 0 && source === 'clock-rel') {
-        const rtt = rttForRow(i);
-        if (rtt !== undefined) return { cell: String(Math.round(rtt / 2)), source: 'rtt', ms: rtt / 2 };
-        return { cell: '', source, ms: undefined };
-      }
-      return { cell: num(ms), source, ms };
-    };
     const rows = src.map((r, i) => {
       const e = r as ExportRow;
       const rxIso = r.created_at ?? '';
-      const eff = effDelay(i, e);
-      const txIso = txISO(rxIso, eff.ms);
+      const txIso = txISO(rxIso, r.delay_ms);
       const [rxDate, rxTime] = splitISO(rxIso);
       const [txDate, txTime] = splitISO(txIso);
       // 1 kolom tanggal saja (tgl TX = tgl RX; 50 pkt × 2 dtk ≈ 100 dtk).
@@ -883,8 +851,8 @@ export default function DashboardPage() {
         return blank;
       }
       return [num(r.packet_id), num(e.tx_seq ?? r.packet_id), cell(r.spreading_factor), num(r.distance_m),
-        cell(tanggalText), cell(clockWIB(txTime)), cell(clockWIB(rxTime)), eff.cell,
-        cell(eff.source), cell(ratio), num(lossPct),
+        cell(tanggalText), cell(clockWIB(txTime)), cell(clockWIB(rxTime)), num(r.delay_ms),
+        cell(r.delay_source ?? ''), cell(ratio), num(lossPct),
         num(gap), cell(gapCause),
         num(r.rssi), num(r.snr),
         num(e.theta_measured), num(r.soil_saturation),
