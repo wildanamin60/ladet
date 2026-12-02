@@ -74,10 +74,7 @@ export default function PacketTable({ data, onExportCSV }: PacketTableProps) {
                   <td className="px-3 py-2 text-right tabular-nums font-medium">{ok ? row.vibration_freq.toFixed(3) : '—'}</td>
                   <td className="px-3 py-2 text-right tabular-nums font-medium">{ok ? row.rssi.toFixed(1) : '—'}</td>
                   <td className="px-3 py-2 text-right tabular-nums font-medium">{ok ? row.snr.toFixed(1) : '—'}</td>
-                  {/* 0 ms bukan hasil ukur (airtime LoRa 30–70 ms) dan dihitung
-                      ulang dari RTT paket berikutnya; tampilkan kosong selama
-                      angka aslinya belum tersedia. */}
-                  <td className="px-3 py-2 text-right tabular-nums font-medium">{ok && row.delay_ms > 0 ? row.delay_ms.toFixed(0) : '—'}</td>
+                  <td className="px-3 py-2 text-right tabular-nums font-medium">{ok ? row.delay_ms.toFixed(0) : '—'}</td>
                   <td className="px-3 py-2 text-center">
                     {ok ? (
                       <span className={`px-2 py-0.5 rounded-full font-semibold text-[10px] ${LEVEL_BADGE[levelToNumber(row.status_level)]}`}>
