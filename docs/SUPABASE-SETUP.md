@@ -23,8 +23,9 @@ Total waktu ±10 menit. Gratis.
 2. Tempel seluruh isi [`supabase/schema.sql`](../supabase/schema.sql).
 3. **Run**. Hasil yang benar: `Success. No rows returned`.
 
-Cek di **Table Editor**: tabel `ladet_alerts` (riwayat peringatan) dan
-`ladet_heartbeat` (denyut harian perangkat) sudah ada, keduanya masih kosong.
+Cek di **Table Editor**: tabel `ladet_alerts` (riwayat peringatan),
+`sensor_data` (arsip sampel 10 detik), dan `ladet_heartbeat` (denyut harian
+perangkat) sudah ada, ketiganya masih kosong.
 
 > [!NOTE]
 > Skrip ini aman dijalankan berulang. Kalau sebelumnya sudah pernah jalan dan
@@ -152,6 +153,36 @@ Kuota free tier 500 MB, jadi tanpa pernah dihapus tabel ini penuh dalam
 > tidak diantre ulang. Lubang seperti itu wajar muncul di dataset dan sebaiknya
 > dicatat apa adanya. Perekaman juga hanya berjalan di jalur **realtime** —
 > RX skripsi tidak menulis ke `sensor_data`.
+
+### 8.1 Kolom `delay_ms` (t_kirim ↔ t_terima)
+
+CSV `/data` punya delapan kolom: tanggal, `t_kirim`, `t_terima`, `Delay (ms)`,
+kelembapan, Δg, Δsudut, status. `t_kirim` **bukan** stempel waktu yang dikirim
+TX — ia dihitung sebagai `t_terima − delay`, dan `delay` = `RTT/2` yang diukur
+TX dari balasan ACK RX (lihat [`DELAY-METHOD.md`](./DELAY-METHOD.md) §1.1).
+
+Konsekuensi yang harus diperhatikan:
+
+1. **TX dan RX dua-duanya harus di-flash ulang.** TX versi lama tidak mengirim
+   `SEQ=`, jadi RX tidak mengirim ACK dan kolom Delay dibiarkan kosong — bukan 0.
+2. Angkanya **satu paket (±2 detik) di belakang**: TX baru bisa melaporkan RTT
+   di paket berikutnya. Sama seperti tier skripsi.
+3. Cek cepat: Serial Monitor RX menampilkan `| delay <angka> ms` di akhir baris
+   paket. Kalau tidak ada, berarti salah satu board belum di-flash ulang.
+
+## 9. Cek ulang setelah semuanya dipasang
+
+| Yang dicek | Hasil yang benar |
+|---|---|
+| Serial RX saat boot | `LoRa SX1278     : OK (433 MHz, SF7, ACK 14 dBm)` |
+| Serial RX tiap paket | `📨 RX [...]: ... → AMAN \| delay 63 ms` |
+| `/data` → pilih hari ini | jumlah sampel muncul, kolom Delay terisi |
+| Supabase → `sensor_data` | baris baru bertambah ±1 tiap 10 detik |
+
+Kalau kolom Delay tetap kosong padahal sampel bertambah, berarti TX belum
+di-flash ulang (tidak ada `SEQ=` di payload). Kalau Serial RX dipenuhi
+`⚠️  ACK #... tidak selesai`, turunkan `ACK_TX_POWER` di `ladet-rx-realtime.ino`
+dari 14 ke 4.
 
 ---
 

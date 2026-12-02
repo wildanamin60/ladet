@@ -3,9 +3,11 @@
  *
  * Dirancang khusus untuk implementasi lapangan realtime yang ringan, cepat pulih,
  * dan tahan gangguan:
- * - LoRa SF7 permanen, listen-only (TIDAK pernah switch ke TX untuk kirim ACK
- *   sehingga tidak pernah mengalami lonjakan arus PA / radio tuli setelah paket #1)
- * - Tanpa SEQ, tanpa loss tracking, tanpa NVS write berulang, tanpa antrean RAM berat
+ * - LoRa SF7 permanen. RX memancar HANYA satu paket pendek `ACK=<seq>` (±40 ms
+ *   di SF7/125 kHz, tiap 2 detik) supaya TX bisa mengukur RTT → kolom Delay di
+ *   CSV berisi angka nyata, bukan kosong. RX langsung kembali siaga sesudahnya.
+ * - Tanpa loss tracking, tanpa NVS write berulang, tanpa antrean RAM berat;
+ *   SEQ hanya dipakai untuk mencocokkan ACK.
  * - Task Watchdog 15 detik + auto-recovery radio SX1278 setiap 1 detik
  * - Aktuator lokal (LED + Buzzer) & LCD 20x4 tetap berjalan meski WiFi/MQTT mati
  * - Notifikasi Telegram 24 jam otomatis saat level berubah (+ pengingat 5 menit)
@@ -100,6 +102,18 @@ const char* TX_ONLINE_TOPIC = "ladet/tx/online";
 #define HEARTBEAT_DB_MS     86400000UL  // heartbeat ke database tiap 24 jam
 #define SAMPLE_LOG_MS       10000UL  // arsip sampel ke database tiap 10 detik
 
+// ── ACK untuk TX (pengukuran RTT) ─────────────────────────────────────────
+// TX mengirim SEQ di setiap paket dan menunggu `ACK=<seq>` selama 500 ms.
+// Hanya paket ±6 byte, jadi TX tidak pernah tertahan lama.
+#define ACK_TX_POWER        14      // 14 dBm ≈ 40 ms; kalau board RX brownout,
+                                    // turunkan ke 4 (sama seperti TX)
+#define ACK_TX_TIMEOUT_MS   3000UL  // batas tunggu TxDone ACK
+// Register SX127x yang dipakai loraTransmitTimed() (sama dengan library LoRa).
+#define SX_OP_MODE          0x01
+#define SX_IRQ_FLAGS        0x12
+#define SX_MODE_TX          0x83
+#define SX_IRQ_TX_DONE      0x08
+
 // =====================================================
 // GLOBAL STATE
 // =====================================================
@@ -122,6 +136,8 @@ unsigned long lastRadioRecoverMs  = 0;
 bool radioEverHeard               = false;
 uint8_t radioRecoverAttempts      = 0;
 bool txOnlinePublished            = false;
+unsigned long ackCount            = 0;   // ACK yang benar-benar terkirim
+unsigned long ackTimeouts         = 0;   // ACK yang TxDone-nya tidak pernah datang
 
 // Aktuator & Alert
 const char* LEVEL_NAME[4] = { "AMAN", "HATI-HATI", "WASPADA", "BAHAYA" };
@@ -168,6 +184,8 @@ struct SensorData {
   int   rssi;
   float snr;
   char  status[16];
+  uint32_t seq;      // SEQ= dari TX; UINT32_MAX = TX tidak mengirim (versi lama)
+  float rttMs;       // RTT= dari TX (ms); < 0 = TX belum pernah menerima ACK
   bool  valid;
 };
 
@@ -517,14 +535,24 @@ bool pushHeartbeatSupabase() {
 // Arsip sampel untuk dataset. TX mengirim tiap 2 detik, jadi cukup dipangkas
 // di sini — jalur monitor tetap 2 detik, tidak ada yang diperlambat.
 // Ditulis RX (bukan browser) supaya perekaman jalan walau dashboard ditutup.
+//
+// `delay_ms` = RTT/2 dari paket yang datang membawa field RTT= — jadi angkanya
+// satu paket (±2 dtk) di belakang. Kalau TX belum pernah menerima ACK, field
+// ini tidak ikut dikirim dan kolom delay di CSV dibiarkan kosong, bukan 0.
 bool pushSampleSupabase(const SensorData& d, int level) {
-  char body[224];
+  char body[256];
+  char delayFrag[24] = "";
+  if (d.rttMs >= 0.0f) {
+    snprintf(delayFrag, sizeof(delayFrag), "\"delay_ms\":%d,", (int)(d.rttMs / 2.0f + 0.5f));
+  }
+
   int len = snprintf(body, sizeof(body),
                      "{\"node_id\":\"LADET-TX\",\"soil_saturation\":%.2f,"
                      "\"vibration_freq\":%.3f,\"tilt_angle\":%.2f,\"vbat\":%.2f,"
+                     "%s"
                      "\"status_level\":\"%s\",\"rssi\":%d,\"snr\":%.2f,"
                      "\"spreading_factor\":\"SF%d\",\"bandwidth_khz\":%d}",
-                     d.sat * 100.0f, d.dg, d.dth, d.vbat,
+                     d.sat * 100.0f, d.dg, d.dth, d.vbat, delayFrag,
                      LEVEL_NAME[level], d.rssi, d.snr,
                      LORA_SF, (int)(LORA_BW / 1000.0f));
   if (len <= 0 || len >= (int)sizeof(body)) return false;
@@ -651,6 +679,73 @@ uint8_t loraRegRead(uint8_t reg) {
   return value;
 }
 
+void loraRegWrite(uint8_t reg, uint8_t value) {
+  SPI.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
+  digitalWrite(LORA_SS, LOW);
+  SPI.transfer(reg | 0x80);
+  SPI.transfer(value);
+  digitalWrite(LORA_SS, HIGH);
+  SPI.endTransaction();
+}
+
+/**
+ * Kirim isi FIFO TAPI dengan batas waktu — pengganti `LoRa.endPacket()`.
+ *
+ * `LoRa.endPacket()` menunggu flag TxDone tanpa batas waktu (LoRa.cpp:
+ * `while ((readRegister(REG_IRQ_FLAGS) & IRQ_TX_DONE_MASK) == 0) yield();`).
+ * Kalau TxDone tidak pernah datang, loop() RX membeku dan watchdog me-reset
+ * ESP32 — paket hilang beruntun. Versi ini menyerah setelah maxWaitMs.
+ *
+ * Urutannya sama dengan library: FIFO sudah diisi (beginPacket+print), buang
+ * flag lama, masuk mode TX, tunggu TxDone.
+ */
+bool loraTransmitTimed(unsigned long maxWaitMs) {
+  loraRegWrite(SX_IRQ_FLAGS, 0xFF);
+  loraRegWrite(SX_OP_MODE, SX_MODE_TX);
+  unsigned long t0 = millis();
+  while ((loraRegRead(SX_IRQ_FLAGS) & SX_IRQ_TX_DONE) == 0) {
+    if (millis() - t0 > maxWaitMs) return false;
+    if (wdtArmed) esp_task_wdt_reset();
+    delay(1);
+  }
+  loraRegWrite(SX_IRQ_FLAGS, SX_IRQ_TX_DONE);
+  return true;
+}
+
+/**
+ * Balas `ACK=<seq>` ke TX supaya TX bisa mengukur RTT (delay satu arah = RTT/2).
+ *
+ * Dipanggil SEBELUM aktuator/MQTT/Supabase karena ketiganya bisa menahan loop
+ * sampai detik-an — RTT akan ikut membengkak kalau ACK-nya belakangan.
+ * Kalau radio tidak menyelesaikan TX, RX TIDAK menunggu reboot: radio langsung
+ * di-init ulang supaya paket berikutnya (2 detik lagi) tetap tertangkap.
+ */
+void sendAck(uint32_t seq) {
+  if (seq == UINT32_MAX) return;          // TX versi lama: tidak ada SEQ
+
+  char ack[16];
+  snprintf(ack, sizeof(ack), "ACK=%u", (unsigned)seq);
+
+  LoRa.idle();
+  bool ok = false;
+  if (LoRa.beginPacket()) {
+    LoRa.print(ack);
+    ok = loraTransmitTimed(ACK_TX_TIMEOUT_MS);
+  }
+
+  if (ok) {
+    ackCount++;
+    LoRa.idle();      // beri PA waktu turun
+    delay(2);
+    LoRa.receive();   // WAJIB: tanpa ini radio tetap standby dan jadi tuli
+  } else {
+    ackTimeouts++;
+    Serial.printf("⚠️  ACK #%u tidak selesai (TxDone tak datang, %lu×) — radio di-init ulang\n",
+                  (unsigned)seq, ackTimeouts);
+    recoverLoRa("ACK tidak selesai");
+  }
+}
+
 bool initLoRaRadio() {
   LoRa.end();
   delay(20);
@@ -664,6 +759,7 @@ bool initLoRaRadio() {
       LoRa.setCodingRate4(LORA_CR);
       LoRa.setSyncWord(LORA_SYNC_WORD);
       LoRa.enableCrc();
+      LoRa.setTxPower(ACK_TX_POWER);   // hanya untuk ACK
       LoRa.receive();
       return true;
     }
@@ -713,6 +809,9 @@ SensorData parsePacket(const String& raw, int rssi, float snr) {
   SensorData d = {};
   d.rssi = rssi;
   d.snr  = snr;
+  // Default "tidak ada": TX versi lama tidak mengirim SEQ/RTT.
+  d.seq   = UINT32_MAX;
+  d.rttMs = -1.0f;
   strcpy(d.status, "AMAN");
 
   int start = 0;
@@ -732,6 +831,8 @@ SensorData parsePacket(const String& raw, int rssi, float snr) {
     else if (key == "DG")     d.dg  = val.toFloat();
     else if (key == "DTH")    d.dth = val.toFloat();
     else if (key == "VBAT")   d.vbat = val.toFloat();
+    else if (key == "SEQ")    d.seq = (uint32_t)val.toInt();
+    else if (key == "RTT")    d.rttMs = val.toFloat();
     else if (key == "STATUS") { val.toCharArray(d.status, sizeof(d.status)); d.valid = true; }
   }
   return d;
@@ -787,8 +888,10 @@ void handleLoRaPacket(int packetSize) {
   float snr = LoRa.packetSnr();
   SensorData d = parsePacket(raw, rssi, snr);
 
-  Serial.printf("📨 RX [%d dBm | SNR %.1f]: Sat=%.1f%% dG=%.3f dTh=%.2f° → %s\n",
-                rssi, snr, d.sat * 100.0f, d.dg, d.dth, d.status);
+  char dly[24] = "";
+  if (d.rttMs >= 0.0f) snprintf(dly, sizeof(dly), " | delay %.0f ms", d.rttMs / 2.0f);
+  Serial.printf("📨 RX [%d dBm | SNR %.1f]: Sat=%.1f%% dG=%.3f dTh=%.2f° → %s%s\n",
+                rssi, snr, d.sat * 100.0f, d.dg, d.dth, d.status, dly);
   if (d.vbat > 0.0f) Serial.printf("🔋 Baterai TX: %.2f V\n", d.vbat);
 
   // Paket terpotong (CRC bisa lolos pada payload pendek) tidak boleh
@@ -797,6 +900,10 @@ void handleLoRaPacket(int packetSize) {
     Serial.printf("⚠️  Paket tanpa STATUS dibuang: %s\n", raw.c_str());
     return;
   }
+
+  // Balas ACK LEBIH DULU. Aktuator/MQTT/Supabase di bawah bisa menahan loop
+  // sampai detik-an, dan itu akan membengkakkan RTT yang diukur TX.
+  sendAck(d.seq);
 
   int level = statusToLevel(d.status);
   applyActuators(level);
@@ -918,7 +1025,7 @@ void setup() {
     delay(200);
     ESP.restart();
   }
-  Serial.println("LoRa SX1278     : OK (433 MHz, SF7, Listen-Only)");
+  Serial.printf("LoRa SX1278     : OK (433 MHz, SF7, ACK %d dBm)\n", ACK_TX_POWER);
 
   setupWatchdog();
   Serial.println("✅ RX Realtime Gateway siap!");

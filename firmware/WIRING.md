@@ -293,7 +293,7 @@ pembagi tegangan baterai).
 3. Cek Serial RX:
    - `LCD 20x4        : OK (0x27)`
    - `✅ MQTT terhubung`
-   - `LoRa SX1278     : OK (433 MHz, SF7, Listen-Only)`
+   - `LoRa SX1278     : OK (433 MHz, SF7, ACK 14 dBm)`
    - `✅ RX Realtime Gateway siap!`
 4. Uji tiap relay dengan mengubah kondisi sensor TX (tanah dibasahi, node
    digetarkan, node dimiringkan), atau sementara panggil `applyActuators()`

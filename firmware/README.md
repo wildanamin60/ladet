@@ -1,13 +1,16 @@
 # LADET — Firmware Realtime (TX & RX)
 
 Dua sketch, dua ESP32, satu link LoRa. Ini versi **lapangan/realtime**: ringan,
-tanpa ACK, tanpa SEQ, tanpa handshake. Kalau butuh data pengujian QoS (RTT,
-packet loss per SEQ, SF bisa diganti), itu ada di tier skripsi dan **bukan**
+tanpa handshake, SF7 permanen, tanpa packet-loss tracking. Satu-satunya balasan
+adalah ACK ±6 byte dari RX (`ACK=<seq>`) supaya TX bisa mengukur RTT dan kolom
+`Delay (ms)` di arsip sampel berisi angka nyata. Kalau butuh pengujian QoS
+lengkap (loss per SEQ, SF bisa diganti), itu ada di tier skripsi dan **bukan**
 folder ini.
 
 ```
 firmware/
-├─ ladet-tx-realtime/     ← sensor node (tanah, getaran, kemiringan)
+├─ ladet-tx-realtime-master/  ← sensor node DIPAKAI (baca slave lewat RS485)
+├─ ladet-tx-realtime/     ← sensor node varian I2C, tanpa config ambang
 ├─ ladet-rx-realtime/     ← gateway (LoRa → relay + LCD + MQTT + Telegram)
 ├─ tools/sensor-calibration/  ← sketch kalibrasi, bukan untuk dipasang permanen
 ├─ ladet-rx-skripsi/      ← tier skripsi, jangan dipakai untuk lapangan
@@ -38,12 +41,14 @@ ESP32 + LoRa SX1278 + ADXL345 + BNO055 + soil SEN0308.
 | Soil (analog) | 34 |
 | Baterai (opsional, pembagi 2:1) | 35 |
 
-- Kirim paket tiap **2 detik**, fire-and-forget, tanpa menunggu balasan.
+- Kirim paket tiap **2 detik**. Setelah tiap kiriman, TX menunggu balasan
+  `ACK=<seq>` maksimal **500 ms** (nol tambahan beban kalau RX diam).
 - Tidak memakai mode tidur: paket harus tetap keluar tiap 2 detik.
 - Telemetri baterai opsional lewat `BATTERY_MONITOR`. Butuh pembagi tegangan
   100k/100k dari baterai ke GPIO35; selama belum dipasang biarkan `0` supaya
   pin melayang tidak terbaca sebagai angka acak.
-- Payload: `SAT=0.412,DG=0.031,DTH=0.42,STATUS=AMAN` (±45 byte).
+- Payload: `SAT=0.412,DG=0.031,DTH=0.42,SEQ=17,STATUS=AMAN` (±60 byte). Field
+  `RTT=` ikut muncul setelah TX pernah menerima ACK dari RX.
 - Baseline diambil saat boot: node **diam dan datar** 3 detik, 20 sampel.
 - `DTH` = **selisih** kemiringan terhadap baseline, bukan sudut lereng absolut.
   Geser node secara datar = `0.00`. Miringkan = berubah. Ini benar.
@@ -75,8 +80,12 @@ ESP32 + LoRa SX1278 + relay + LCD 20×4 + WiFi.
 | Buzzer (WASPADA / BAHAYA) | 33 |
 | LCD SDA / SCL | 21 / 22 |
 
-- **Listen-only.** RX tidak pernah memancar, jadi tidak ada lonjakan arus PA
-  yang dulu bikin radio tuli setelah paket pertama.
+- RX memancar **hanya satu paket pendek** `ACK=<seq>` (±40 ms, tiap 2 detik) balasan
+  paket TX — dari situ TX mengukur RTT untuk kolom `Delay (ms)`. Setelah mengirim,
+  RX langsung kembali `LoRa.receive()`; kalau langkah itu hilang, radio tetap di
+  mode standby dan jadi tuli. Pengiriman ACK memakai `loraTransmitTimed()` (bukan
+  `LoRa.endPacket()`) supaya satu TxDone yang tidak datang tidak membekukan loop
+  RX sampai watchdog me-reset-nya.
 - Aktuator dan LCD tetap jalan walau WiFi/MQTT mati.
 - Paket tanpa field `STATUS` dibuang, tidak pernah ditampilkan sebagai AMAN.
 - WiFi `sigapcare`, MQTT `broker.hivemq.com:1883`, topic `ladet/data`.
@@ -151,7 +160,7 @@ Boot RX yang benar:
 LCD 20x4        : OK (0x27)
 🌐 Menghubungkan WiFi: sigapcare OK (192.168.1.x)
 ✅ MQTT terhubung
-LoRa SX1278     : OK (433 MHz, SF7, Listen-Only)
+LoRa SX1278     : OK (433 MHz, SF7, ACK 14 dBm)
 ✅ RX Realtime Gateway siap!
 ```
 

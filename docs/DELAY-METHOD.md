@@ -26,6 +26,23 @@ memakai `RTT/2` (lihat `hitungDelay()` di `firmware/ladet-rx-skripsi/`).
 > Selisihnya ±40 % di SF7. Angka ini adalah estimasi delay satu arah, bukan durasi
 > paket data di udara.
 
+### 1.1 Jalur realtime memakai definisi yang sama
+
+Sejak arsip sampel 10 detik dipasang, jalur realtime memakai mekanisme identik:
+TX realtime menyisipkan `SEQ=` di tiap paket, RX membalas `ACK=<seq>`, TX
+menghitung `RTT` dari selisih `micros()`, lalu mengirimnya di paket berikutnya.
+RX menulis `delay_ms = RTT/2` ke tabel `sensor_data` sehingga kolom `Delay (ms)`
+di CSV `/data` berisi angka nyata.
+
+Bedanya hanya panjang paket: ±60 byte (bukan 174 byte), jadi nilai RTT-nya lebih
+kecil dari baris 125 kHz/SF7 pada tabel §3. Yang tidak berubah: **kedua board
+harus di-flash ulang** — TX yang belum mengirim `SEQ=` tidak akan pernah di-ACK,
+dan delay-nya kosong (bukan 0).
+
+> Yang harus ikut ditulis: TX baru bisa melaporkan RTT di paket **berikutnya**,
+> jadi nilai `delay_ms` yang tersimpan selalu satu paket (±2 detik) di belakang.
+> Sama seperti tier skripsi; bukan bug.
+
 ## 2. Rumus airtime (Semtech AN1200.13)
 
 ```
@@ -104,4 +121,8 @@ node C:\Users\User\.gemini\antigravity\brain\<id>\scratch\payload-len.cjs
 - [ ] Banner serial RX menampilkan `SF / BW : SF7 / 500 kHz`.
 - [ ] Sketsa `ladet-tx-realtime` / `ladet-rx-realtime` masih 125 kHz — jangan
       dipasangkan dengan sketsa skripsi yang 500 kHz.
+- [ ] Arsip sampel realtime: **TX `ladet-tx-realtime-master` dan RX
+      `ladet-rx-realtime` sudah di-flash dengan versi yang punya `SEQ=`/ACK**.
+      Cek Serial RX: baris paket berakhiran `| delay <angka> ms`. Kalau tidak
+      ada, delay di CSV akan kosong.
 - [ ] Tekan **Mulai Pengujian** di dashboard sebelum tiap run.

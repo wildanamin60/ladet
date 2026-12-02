@@ -2,11 +2,16 @@
  * LADET TX MASTER — REALTIME + RS485 (Modbus RTU master)
  * =====================================================
  * Sama dengan `ladet-tx-realtime`: LoRa SF7 433 MHz, BW 125 kHz, CR 4/5,
- * payload ringkas `SAT=,DG=,DTH=,STATUS=`, watchdog 15 detik. Bedanya hanya
- * sumber data: sensor tidak lagi di I2C board ini, tetapi dibaca dari node
- * lereng lewat RS485 (Modbus fungsi 0x03).
+ * watchdog 15 detik. Bedanya hanya sumber data: sensor tidak lagi di I2C board
+ * ini, tetapi dibaca dari node lereng lewat RS485 (Modbus fungsi 0x03).
  *
  *   [ADXL345 + BNO055 + SEN0308] → ESP32 SLAVE → RS485 6 m → ESP32 INI → LoRa → RX
+ *
+ * Payload: `SAT=,DG=,DTH=,[RTT=,]SEQ=,STATUS=`. Setiap paket membawa nomor urut
+ * (`SEQ`), dan RX membalas `ACK=<seq>`; selisih waktunya dipakai mengukur RTT
+ * supaya kolom Delay di CSV berisi angka nyata (delay satu arah = RTT/2).
+ * RTT paket ini ikut dikirim di paket BERIKUTNYA — jadi angka yang dicatat RX
+ * selalu satu paket di belakang. TX tetap mengirim tiap 2 detik.
  *
  * Yang dihitung di sini tetap sama seperti firmware TX lama — baseline, Δg, Δθ
  * (EMA 0,15), pemanasan 15 detik, dan tupoksi status per sensor — supaya angka
@@ -60,6 +65,12 @@
 
 #define PACKET_INTERVAL   2000UL   // kirim setiap 2 detik
 #define WDT_TIMEOUT_MS    15000    // watchdog 15 detik → reboot cepat jika hang
+
+// Jendela tunggu ACK dari RX ("ACK=<seq>"), dibuka tepat setelah paket data
+// terkirim. RX membalas dalam beberapa milidetik, jadi 500 ms longgar di
+// SF7/125 kHz (bisa memuat ±10× airtime ACK). Kalau ACK tidak datang, delay
+// tetap kosong — lebih baik kosong daripada angka karangan.
+#define ACK_WINDOW_MS     500UL
 
 // Telemetri baterai (opsional). Aktifkan setelah pembagi tegangan dipasang:
 //   Baterai+ ── R1 100k ──┬── GPIO35
@@ -144,6 +155,16 @@ uint16_t lastSlaveVersion = 0;
 uint8_t  lastMbError = 0;
 uint16_t slaveFailCount = 0;         // gagal berturut-turut
 unsigned long lastSlaveRecoverMs = 0;
+
+// Nomor urut paket + RTT hasil ACK. RX membalas "ACK=<seq>"; selisih micros
+// sejak paket dikirim itulah RTT (bolak-balik), jadi delay satu arah = RTT/2 —
+// konvensi yang sama dengan TX skripsi supaya angka CSV bisa dibandingkan.
+//
+// Catatan: RTT paket ini baru bisa dikirim di paket BERIKUTNYA, jadi angka
+// delay yang tersimpan di RX selalu satu paket (±2 dtk) di belakang.
+uint32_t lastSentSeq         = 0;
+unsigned long lastSentMicros = 0;
+float lastRttMs              = -1.0f;
 
 struct SensorData {
   float saturation;
@@ -608,15 +629,52 @@ float readBatteryVolts() {
 // =====================================================
 // PENGIRIMAN LoRa (format identik dengan TX realtime)
 // =====================================================
+/**
+ * Buka jendela dengar setelah paket data terkirim dan hitung RTT dari ACK RX.
+ *
+ * Hanya menyentuh lastRttMs; tidak pernah menahan loop lebih lama dari
+ * windowMs, dan watchdog tetap di-reset di dalamnya. ACK dengan seq yang tidak
+ * cocok diabaikan (bisa jadi sisa paket sebelumnya).
+ */
+void listenForAck(unsigned long windowMs) {
+  LoRa.receive();
+  unsigned long start = millis();
+  while (millis() - start < windowMs) {
+    if (wdtArmed) esp_task_wdt_reset();
+    if (LoRa.parsePacket() > 0) {
+      String in = "";
+      while (LoRa.available()) in += (char)LoRa.read();
+      in.trim();
+      if (in.startsWith("ACK=") && lastSentMicros > 0) {
+        uint32_t seq = (uint32_t)in.substring(4).toInt();
+        if (seq == lastSentSeq) lastRttMs = (micros() - lastSentMicros) / 1000.0f;
+      }
+    }
+    delay(5);
+  }
+}
+
 bool sendRealtimePacket(const SensorData& d) {
   char pkt[112];
+  char vbatFrag[16] = "";
+  char rttFrag[16]  = "";
+
 #if BATTERY_MONITOR
-  snprintf(pkt, sizeof(pkt), "SAT=%.3f,DG=%.3f,DTH=%.2f,VBAT=%.2f,STATUS=%s",
-           d.saturation, d.deltaG, d.deltaTheta, readBatteryVolts(), d.status);
-#else
-  snprintf(pkt, sizeof(pkt), "SAT=%.3f,DG=%.3f,DTH=%.2f,STATUS=%s",
-           d.saturation, d.deltaG, d.deltaTheta, d.status);
+  snprintf(vbatFrag, sizeof(vbatFrag), "VBAT=%.2f,", readBatteryVolts());
 #endif
+  // RTT paket sebelumnya. Kalau ACK belum pernah masuk, field ini sengaja tidak
+  // dikirim supaya RX tahu delay masih kosong (bukan 0 ms).
+  if (lastRttMs >= 0.0f) snprintf(rttFrag, sizeof(rttFrag), "RTT=%.1f,", lastRttMs);
+
+  // SEQ wajib: RX memakainya untuk membalas ACK=<seq>. Tanpa itu TX tidak bisa
+  // tahu ACK mana milik paket mana, dan RTT tidak terukur.
+  int len = snprintf(pkt, sizeof(pkt), "SAT=%.3f,DG=%.3f,DTH=%.2f,%s%sSEQ=%u,STATUS=%s",
+                     d.saturation, d.deltaG, d.deltaTheta,
+                     vbatFrag, rttFrag, (unsigned)lastSentSeq, d.status);
+  if (len <= 0 || len >= (int)sizeof(pkt)) {
+    Serial.println("❌ Payload TX terpotong — paket tidak dikirim");
+    return false;
+  }
 
   LoRa.idle();
   if (!LoRa.beginPacket()) {
@@ -624,11 +682,17 @@ bool sendRealtimePacket(const SensorData& d) {
     return false;
   }
   LoRa.print(pkt);
+  lastSentMicros = micros();
   int ok = LoRa.endPacket();
 
-  Serial.printf("📤 TX [SF7 %dB, slave#%u v%u]: %s → %s\n",
+  Serial.printf("📤 TX [SF7 %dB, slave#%u v%u, seq %u]: %s → %s\n",
                 (int)strlen(pkt), (unsigned)lastSlaveSeq, (unsigned)lastSlaveVersion,
-                pkt, ok == 1 ? "OK" : "GAGAL");
+                (unsigned)lastSentSeq, pkt, ok == 1 ? "OK" : "GAGAL");
+
+  if (ok == 1) {
+    listenForAck(ACK_WINDOW_MS);
+    lastSentSeq++;                       // RTT paket ini dipakai di paket berikutnya
+  }
   return ok == 1;
 }
 
