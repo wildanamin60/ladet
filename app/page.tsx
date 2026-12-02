@@ -3,7 +3,7 @@
 import { useEffect, useState, useRef } from 'react';
 import Link from 'next/link';
 import { formatTimeWIB } from '@/lib/calculations';
-import { FIRMWARE_THRESHOLDS } from '@/lib/thresholds';
+import { FIRMWARE_THRESHOLDS, normalizeLevel } from '@/lib/thresholds';
 import { getMqttClient, parsePayload, DEFAULT_MQTT_CONFIG, LADET_TOPICS, RX_ONLINE_TOPIC } from '@/lib/mqtt';
 import { supabase, SUPABASE_ENABLED, fetchAlertHistory, type AlertRow } from '@/lib/supabase';
 import { loadAlertHistory, HISTORY_EVENT, recordLevel } from '@/lib/alertHistory';
@@ -55,7 +55,10 @@ function mapSensorData(r: SensorData): LadetPayload {
     packet_id: r.packet_id,
     spreading_factor: r.spreading_factor,
     distance_m: r.distance_m,
-    level: r.status_level,
+    // RX menulis status_level huruf besar ("AMAN"); semua pemetaan tema di
+    // bawah memakai kunci huruf kecil. Tanpa normalisasi, tema = undefined dan
+    // seluruh halaman mati jadi "This page couldn't load".
+    level: normalizeLevel(r.status_level),
   };
 }
 
@@ -350,7 +353,9 @@ export default function HomePage() {
   }, []);
 
   const level = data.level;
-  const theme = LEVEL_THEME[level];
+  // Jaring pengaman: satu nilai level asing tidak boleh mematikan seluruh
+  // halaman (tema undefined → crash saat membaca theme.top).
+  const theme = LEVEL_THEME[level] ?? LEVEL_THEME.aman;
 
   // ── Kehadiran RX ──────────────────────────────────────────────────
   // LIVE hanya bila broker terhubung DAN ada data RX yang masih segar.
