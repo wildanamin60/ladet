@@ -95,6 +95,7 @@ enum : uint16_t {
   REG_FLAGS,
   REG_UPTIME,
   REG_VERSION,
+  REG_YAW,
   REG_COUNT
 };
 
@@ -110,6 +111,7 @@ ModbusMaster node;
 struct RemoteData {
   float    ax, ay, az;      // m/s²
   float    pitch, roll;     // deg
+  float    yaw;             // deg (-180..+180)
   uint16_t soilRaw;
   uint16_t seq;
   uint16_t flags;
@@ -120,8 +122,10 @@ struct RemoteData {
 float gBaseline = 1.0f;
 float pitchBaseline = 0.0f;
 float rollBaseline  = 0.0f;
+float yawBaseline   = 0.0f;
 float pitchFiltered = 0.0f;
 float rollFiltered  = 0.0f;
+float yawFiltered   = 0.0f;
 float lastSaturation = 0.0f;
 bool  tiltFilterReady = false;
 unsigned long tiltWarmupUntilMs = 0;
@@ -195,6 +199,7 @@ bool readSlave(RemoteData& r) {
   r.flags   =          node.getResponseBuffer(REG_FLAGS);
   r.uptime  =          node.getResponseBuffer(REG_UPTIME);
   r.version =          node.getResponseBuffer(REG_VERSION);
+  r.yaw     = (int16_t)node.getResponseBuffer(REG_YAW)     / 100.0f;
   return true;
 }
 
@@ -393,10 +398,18 @@ float tiltAngleDeg(float pitch, float roll) {
   return acosf(dot) * RAD_TO_DEG;
 }
 
+/** Bungkus selisih sudut ke -180..+180° agar tidak melompat di batas ±180°. */
+float wrapDeg180(float d) {
+  while (d >  180.0f) d -= 360.0f;
+  while (d < -180.0f) d += 360.0f;
+  return d;
+}
+
 /** Jadikan posisi terfilter saat ini sebagai titik nol baru. */
 void rebaseTilt() {
   pitchBaseline = pitchFiltered;
   rollBaseline  = rollFiltered;
+  yawBaseline   = yawFiltered;
   tiltUnitFromPR(pitchBaseline, rollBaseline, baseUx, baseUy, baseUz);
 }
 
@@ -468,7 +481,7 @@ void takeBaseline() {
   const int samples = 20;
 
   for (int attempt = 1; ; attempt++) {
-    float gSum = 0.0f, pSum = 0.0f, rSum = 0.0f;
+    float gSum = 0.0f, pSum = 0.0f, rSum = 0.0f, ySum = 0.0f, yRef = 0.0f;
     int ok = 0, tiltOk = 0;
 
     for (int i = 0; i < samples; i++) {
@@ -476,7 +489,13 @@ void takeBaseline() {
       if (readSlave(r)) {
         ok++;
         gSum += vectorToG(r.ax, r.ay, r.az);
-        if (!(r.flags & FLAG_BNO_FAIL)) { pSum += r.pitch; rSum += r.roll; tiltOk++; }
+        if (!(r.flags & FLAG_BNO_FAIL)) {
+          if (tiltOk == 0) yRef = r.yaw;
+          pSum += r.pitch;
+          rSum += r.roll;
+          ySum += wrapDeg180(r.yaw - yRef);
+          tiltOk++;
+        }
       }
       delay(50);
     }
@@ -485,13 +504,15 @@ void takeBaseline() {
       gBaseline     = gSum / ok;
       pitchBaseline = pSum / tiltOk;
       rollBaseline  = rSum / tiltOk;
+      yawBaseline   = wrapDeg180(yRef + ySum / tiltOk);
       pitchFiltered = pitchBaseline;
       rollFiltered  = rollBaseline;
+      yawFiltered   = yawBaseline;
       tiltFilterReady = true;
       rebaseTilt();          // hitung vektor satuan baseline
       azTracking = false;    // mulai hitung ulang jendela auto-zero
-      Serial.printf("Baseline terkunci: G0=%.3f g | pitch=%.2f roll=%.2f derajat (%d sampel)\n",
-                    gBaseline, pitchBaseline, rollBaseline, ok);
+      Serial.printf("Baseline terkunci: G0=%.3f g | pitch=%.2f roll=%.2f yaw=%.2f derajat (%d sampel)\n",
+                    gBaseline, pitchBaseline, rollBaseline, yawBaseline, ok);
       return;
     }
 
@@ -527,20 +548,27 @@ SensorData buildSensorData(const RemoteData& r) {
     if (!tiltFilterReady) {
       pitchFiltered = r.pitch;
       rollFiltered  = r.roll;
+      yawFiltered   = r.yaw;
       tiltFilterReady = true;
     } else {
       pitchFiltered += TILT_EMA_ALPHA * (r.pitch - pitchFiltered);
       rollFiltered  += TILT_EMA_ALPHA * (r.roll  - rollFiltered);
+      yawFiltered    = wrapDeg180(yawFiltered + TILT_EMA_ALPHA * wrapDeg180(r.yaw - yawFiltered));
     }
   }
 
-  // Δθ = sudut 3D terhadap baseline (semua arah kemiringan).
-  if (isnan(pitchFiltered) || isnan(rollFiltered)) {
+  // Δθ = gabungan kemiringan 3D (pitch/roll) + putaran horizontal (yaw).
+  if (isnan(pitchFiltered) || isnan(rollFiltered) || isnan(yawFiltered)) {
     data.deltaTheta = 0.0f;
   } else {
-    float dth = tiltAngleDeg(pitchFiltered, rollFiltered);
+    auto combinedDelta = [&]() {
+      float dt = tiltAngleDeg(pitchFiltered, rollFiltered);
+      float dy = fabsf(wrapDeg180(yawFiltered - yawBaseline));
+      return sqrtf(dt * dt + dy * dy);
+    };
+    float dth = combinedDelta();
     autozeroTick(dth);                               // mungkin memindah titik nol
-    dth = tiltAngleDeg(pitchFiltered, rollFiltered);  // hitung ulang setelah rebase
+    dth = combinedDelta();                           // hitung ulang setelah rebase
     data.deltaTheta = (millis() < tiltWarmupUntilMs) ? 0.0f : dth;
   }
 

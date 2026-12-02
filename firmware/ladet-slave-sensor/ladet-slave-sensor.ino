@@ -93,6 +93,7 @@ enum : uint16_t {
   REG_FLAGS,
   REG_UPTIME,
   REG_VERSION,
+  REG_YAW,
   REG_COUNT
 };
 
@@ -118,7 +119,7 @@ bool bnoReady  = false;
 // dikirim — bukan 0. Nol akan terbaca sebagai perubahan besar (Δθ/Δg) dan bisa
 // memicu status BAHAYA palsu di TX.
 float lastAx = 0.0f, lastAy = 0.0f, lastAz = 0.0f;
-float lastPitch = 0.0f, lastRoll = 0.0f;
+float lastPitch = 0.0f, lastRoll = 0.0f, lastYaw = 0.0f;
 uint16_t lastSoilRaw = 0;
 uint16_t flags = FLAG_ADXL_FAIL | FLAG_BNO_FAIL;
 uint16_t seq = 0;
@@ -139,17 +140,26 @@ uint16_t scaled100(float v) {
 }
 
 /**
- * Sudut dari vektor gravitasi BNO055 — rumus dan sensornya sama dengan
- * firmware TX lama. Tanpa magnetometer: tidak terpengaruh logam/antena dan
- * tidak drift. false = BNO055 tidak terbaca.
+ * Sudut dari BNO055:
+ *   pitch, roll : dari vektor gravitasi (kemiringan atas/bawah/samping)
+ *   yaw         : dari VECTOR_EULER.x() (putar kiri/kanan), dibungkus ke -180..+180°
+ *                 supaya muat di int16 × 100 (±18000 < 32767).
  */
-bool readTilt(float& pitch, float& roll) {
+bool readTilt(float& pitch, float& roll, float& yaw) {
   imu::Vector<3> a = bno.getVector(Adafruit_BNO055::VECTOR_ACCELEROMETER);
   float x = a.x(), y = a.y(), z = a.z();
   if (isnan(x) || isnan(y) || isnan(z)) return false;
   if (sqrt(x * x + y * y + z * z) < 0.5f) return false;
   pitch = atan2(-x, sqrt(y * y + z * z)) * 180.0f / PI;
   roll  = atan2(y, z) * 180.0f / PI;
+
+  imu::Vector<3> e = bno.getVector(Adafruit_BNO055::VECTOR_EULER);
+  float h = e.x();
+  if (!isnan(h) && !isinf(h)) {
+    while (h > 180.0f)  h -= 360.0f;
+    while (h < -180.0f) h += 360.0f;
+    yaw = h;
+  }
   return true;
 }
 
@@ -212,9 +222,9 @@ void updateRegisters() {
     flags |= FLAG_ADXL_FAIL;          // sensor tadinya ada, sekarang tidak menjawab
   }
 
-  float p, r;
-  if (readTilt(p, r)) {
-    lastPitch = p; lastRoll = r;
+  float p, r, yw = lastYaw;
+  if (readTilt(p, r, yw)) {
+    lastPitch = p; lastRoll = r; lastYaw = yw;
     flags &= ~FLAG_BNO_FAIL;
   } else if (bnoReady) {
     flags |= FLAG_BNO_FAIL;
@@ -238,6 +248,7 @@ void updateRegisters() {
   mb.Hreg(REG_FLAGS,    flags);
   mb.Hreg(REG_UPTIME,   (uint16_t)(millis() / 1000UL));
   mb.Hreg(REG_VERSION,  FW_VERSION);
+  mb.Hreg(REG_YAW,      scaled100(lastYaw));
 }
 
 // ── SETUP ───────────────────────────────────────────────────────────────────
