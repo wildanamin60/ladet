@@ -55,7 +55,7 @@
 #define LORA_FREQUENCY    433E6
 #define LORA_BW           500E3
 #define LORA_CR           5
-#define LORA_SF           7      // 7 / 9 / 12 sesuai skenario
+#define LORA_SF           9      // 7 / 9 / 12 sesuai skenario
 #define LORA_SYNC_WORD    0x12
 #define LORA_TX_POWER     14
 

@@ -81,7 +81,7 @@ const char* MQTT_TOPIC  = "ladet/data";
 
 // LoRa Spreading Factor — HARUS SAMA DENGAN TX
 // Ganti sesuai skenario pengujian: 7, 9, atau 12
-#define LORA_SF     7
+#define LORA_SF     9
 
 // LoRa Bandwidth — HARUS SAMA DENGAN TX.
 // 500E3 = skenario optimasi delay (airtime ÷4 dibanding 125E3).
