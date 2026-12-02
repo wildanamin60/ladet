@@ -771,16 +771,16 @@ export default function DashboardPage() {
       'Status', 'BW (kHz)'];
 
     // ── Delay yang ditulis ke CSV, dengan satu koreksi ──────────────────
-    // 0 ms tidak pernah bisa jadi hasil ukur di jalur ini: airtime LoRa saja
-    // 30–70 ms, jadi "0" selalu berarti paket itu dipakai RX sebagai titik nol
-    // kalibrasi (offset jam TX↔RX hanya hidup di RAM, hilang saat gateway
-    // restart di tengah pengujian) — atau offset-nya meleset lalu selisihnya
-    // dijepit ke 0. Nilai aslinya tetap bisa dilaporkan: payload paket
-    // BERIKUTNYA membawa RTT yang diukur jam TX untuk paket ini, dan RTT/2
-    // itulah taksiran satu arah yang dipakai RX sendiri sebagai offset absolut,
-    // jadi angkanya sebanding dengan baris lain. Sumber ditulis "rtt" supaya
-    // asalnya jujur; kalau RTT-nya tidak ada, sel dibiarkan KOSONG — lebih baik
-    // bolong daripada angka palsu.
+    // "0 ms + sumber clock-rel" bukan hasil ukur, melainkan paket yang barusan
+    // dipakai RX sebagai titik nol kalibrasi: offset jam TX↔RX hanya ada di RAM,
+    // jadi gateway restart di tengah pengujian menghapusnya dan paket pertama
+    // sesudahnya otomatis bernilai 0 (grafik pun mengosongkannya, lihat
+    // delayValid). Padahal nilainya ada: payload paket BERIKUTNYA membawa RTT
+    // yang diukur jam TX untuk paket ini, dan RTT/2 itulah taksiran satu arah
+    // yang dipakai RX sendiri sebagai offset absolut — jadi angkanya sebanding
+    // dengan baris lain. Sumber tetap ditulis "rtt" supaya asalnya jujur; kalau
+    // RTT tidak ada, sel dibiarkan KOSONG — lebih baik bolong daripada angka
+    // palsu.
     const rttForRow = (i: number): number | undefined => {
       for (let k = i + 1; k < src.length; k++) {
         const s = src[k] as ExportRow;
@@ -791,13 +791,14 @@ export default function DashboardPage() {
       return undefined;
     };
     const effDelay = (i: number, r: ExportRow) => {
+      const ms = r.delay_ms;
       const source = r.delay_source ?? '';
-      if (r.delay_ms === 0) {
+      if (ms === 0 && source === 'clock-rel') {
         const rtt = rttForRow(i);
         if (rtt !== undefined) return { cell: String(Math.round(rtt / 2)), source: 'rtt', ms: rtt / 2 };
         return { cell: '', source, ms: undefined };
       }
-      return { cell: num(r.delay_ms), source, ms: r.delay_ms };
+      return { cell: num(ms), source, ms };
     };
     const rows = src.map((r, i) => {
       const e = r as ExportRow;
