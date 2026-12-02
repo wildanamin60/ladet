@@ -294,6 +294,12 @@ struct SensorData {
   float theta0;   // sudut acuan (baseline saat run dimulai) — dari field THETA0=
   float thetam;   // sudut terukur (BNO Z) — dari THETAM= (paket lama) atau = TZ (paket slim)
   bool has_thetam; // true = field THETAM= eksplisit diterima (paket lama)
+  // Penanda field WAJIB ada di payload TX skripsi. Dipakai untuk membuang frame
+  // asing/terpotong SEBELUM sempat dianggap "paket #0 (kalibrasi)": parser
+  // memberi nilai default seq=0 & send_ms=0, jadi frame tanpa dua field itu
+  // dulunya me-reset kalibrasi offset + counter loss di tengah pengujian.
+  bool has_seq;    // true = field SEQ= ada di payload
+  bool has_ms;     // true = field MS= ada di payload
 };
 
 
@@ -1643,6 +1649,23 @@ void handleLoRaPacket(int packetSize) {
   SensorData data = parsePacket(rawPacket);
 
   // ══════════════════════════════════════════════════════════════════════
+  // SARING DULU: hanya frame TX skripsi yang diproses.
+  // Payload TX skripsi selalu membawa SEQ= dan MS= (lihat sendPacket() di
+  // ladet-tx-skripsi-master). Frame asing/terpotong tidak — parser memberi
+  // nilai default seq=0 & send_ms=0, sehingga frame seperti itu dulu jatuh ke
+  // cabang "paket #0 (kalibrasi)": offset jam di-reset DAN clearLossState()
+  // dipanggil di tengah pengujian. Paket TX berikutnya lalu menjadi titik nol
+  // sendiri → delay 0 ms dan counter loss mulai lagi dari 1/1.
+  // Sekarang frame yang tidak lengkap dibuang UTUH: tanpa reset kalibrasi,
+  // tanpa reset loss, tanpa ACK, tanpa publish, tanpa masuk hitungan.
+  // ══════════════════════════════════════════════════════════════════════
+  if (!data.has_seq || !data.has_ms) {
+    Serial.printf("⛔ Frame tanpa SEQ=/MS= dibuang (%u B, bukan paket TX skripsi)\\n",
+                  (unsigned)rawPacket.length());
+    return;
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
   // KIRIM ACK SEGERA — untuk SEMUA paket, TERMASUK #0 (kalibrasi)!
   // RTT diukur oleh TX dari kirim packet sampai terima ACK.
   // ACK #0 khusus penting: RTT-nya disertakan TX di paket #1 sehingga RX
@@ -1933,6 +1956,26 @@ void handleLoRaPacket(int packetSize) {
                   pakaiRtt ? "pakai RTT/2" : "ditandai invalid");
   }
 
+  // ── Delay 0 ms = tidak terukur, bukan hasil ukur ──
+  // Airtime LoRa pada SF ini saja sudah puluhan ms dan RTT terukur ±2× itu,
+  // jadi 0 ms mustahil. Angka 0 muncul ketika paket ini sendiri yang menjadi
+  // titik nol kalibrasi (offset jam TX↔RX hanya hidup di RAM, hilang saat
+  // gateway kalibrasi ulang di tengah run) atau saat selisihnya dijepit ke 0.
+  // Selama TX masih mengirim RTT=, nilai aslinya tetap bisa dilaporkan: RTT/2
+  // diukur jam TX sendiri (bebas offset millis() kedua board) dan sebanding
+  // dengan baris lain — inilah yang juga dipakai RX sebagai offset absolut.
+  // Sisa kasus tanpa RTT: field delay_ms DIBIARKAN KOSONG di JSON (lihat
+  // publishToMQTT) supaya dashboard menampilkan "—", bukan angka yang aneh.
+  if (delayMs == 0 && rttPlausible) {
+    unsigned long rttHalf = (unsigned long)(data.rtt_ms / 2.0 + 0.5);
+    if (rttHalf > 0) {
+      delayMs     = rttHalf;
+      delaySource = "rtt";
+      Serial.printf(" 🔁 delay 0 → pakai RTT/2 = %lu ms (%u/%u)\n",
+                    rttHalf, (unsigned)totalReceived, (unsigned)totalExpected);
+    }
+  }
+
   // Simpan rawDiff paket ini (dipakai langkah 1 di paket berikutnya)
   prevRawDiffMs = rawDiffMs;
 
@@ -2040,6 +2083,8 @@ SensorData parsePacket(String raw) {
   data.theta0 = 0.0;
   data.thetam = 0.0;
   data.has_thetam = false;
+  data.has_seq = false;
+  data.has_ms = false;
   
   int startIdx = 0;
   int commaIdx = 0;
@@ -2068,7 +2113,7 @@ void parseKeyValue(String token, SensorData &data) {
   value.trim();
   
   if (key == "TYPE") value.toCharArray(data.type, sizeof(data.type));
-  else if (key == "SEQ") data.seq = value.toInt();
+  else if (key == "SEQ") { data.seq = value.toInt(); data.has_seq = true; }
   // Field TIME= dari firmware TX lama diabaikan: waktu absolut memakai NTP RX.
   else if (key == "SOIL_RAW") data.soil_raw = value.toInt();
   else if (key == "SOIL_MV") data.soil_mv = value.toInt();
@@ -2088,7 +2133,7 @@ void parseKeyValue(String token, SensorData &data) {
   else if (key == "DTH") data.dth = value.toFloat();
   else if (key == "THETA0") data.theta0 = value.toFloat();
   else if (key == "THETAM") { data.thetam = value.toFloat(); data.has_thetam = true; }
-  else if (key == "MS") data.send_ms = strtoul(value.c_str(), NULL, 10);
+  else if (key == "MS") { data.send_ms = strtoul(value.c_str(), NULL, 10); data.has_ms = true; }
   else if (key == "RTT") data.rtt_ms = value.toFloat();
   else if (key == "STATUS") value.toCharArray(data.status, sizeof(data.status));
   else if (key == "SF") data.sf = value.toInt();
@@ -2147,7 +2192,12 @@ void publishToMQTT(SensorData data, int rssi, float snr, unsigned long rxTime, u
   
   JsonObject test = doc.createNestedObject("test");
   test["distance_m"] = activeDistance;
-  test["delay_ms"] = delayMs;
+  // delay_ms hanya dikirim kalau memang terukur (> 0). 0 ms tidak pernah nyata
+  // di jalur ini (airtime LoRa 30–70 ms, RTT ±270 ms): kalau sampai terjadi,
+  // field-nya dibiarkan TIDAK ADA dan dashboard menampilkan "—". Bolong lebih
+  // baik daripada angka yang tidak masuk akal. delay_source tetap dikirim
+  // supaya jelas kenapa baris itu kosong (clock-rel / invalid / unknown).
+  if (delayMs > 0) test["delay_ms"] = delayMs;
   test["delay_source"] = delaySource;
   test["packet_loss"] = packetLoss;
   test["total_expected"] = totalExpected;
