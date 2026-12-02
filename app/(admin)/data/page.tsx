@@ -19,11 +19,17 @@ const WIB_FMT = new Intl.DateTimeFormat('en-CA', {
   ...WIB,
   year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', second: '2-digit',
+  fractionalSecondDigits: 3,
   hourCycle: 'h23',
 });
 
 /**
- * Pecah waktu menjadi tanggal `YYYY-MM-DD` dan jam `HH:MM:SS` menurut WIB.
+ * Pecah waktu menjadi tanggal `YYYY-MM-DD` dan jam `HH:MM:SS.mmm` menurut WIB.
+ *
+ * Milidetik wajib ada: delay di jalur realtime hanya puluhan–ratusan ms, jadi
+ * dengan resolusi detik `t_kirim` dan `t_terima` tampil sama persis dan kolom
+ * Delay seolah-olah tidak nyambung. Format ini sama dengan CSV skripsi
+ * (`12:31:42.220 WIB`), hanya tanpa sufiks karena kolomnya sudah berlabel WIB.
  *
  * Sengaja memakai formatToParts, bukan toLocaleString: keluaran locale id-ID
  * berbentuk `07/12/2025, 15.41.29` — mengandung koma, yang kalau ditulis ke
@@ -32,7 +38,10 @@ const WIB_FMT = new Intl.DateTimeFormat('en-CA', {
 function wibParts(t: number | string | Date): { date: string; clock: string } {
   const p: Record<string, string> = {};
   for (const part of WIB_FMT.formatToParts(new Date(t))) p[part.type] = part.value;
-  return { date: `${p.year}-${p.month}-${p.day}`, clock: `${p.hour}:${p.minute}:${p.second}` };
+  return {
+    date: `${p.year}-${p.month}-${p.day}`,
+    clock: `${p.hour}:${p.minute}:${p.second}.${p.fractionalSecond ?? '000'}`,
+  };
 }
 
 /** Angka dengan jumlah desimal tetap; kosong kalau bukan bilangan. */
@@ -59,12 +68,19 @@ const CSV_HEADER = [
   'Kelembapan (%)', 'Delta getaran (g)', 'Delta sudut (deg)', 'Status',
 ];
 
-/** Satu baris CSV — urutannya wajib sama dengan CSV_HEADER. */
+/**
+ * Satu baris CSV — urutannya wajib sama dengan CSV_HEADER.
+ *
+ * Jam diberi sufiks " WIB" (persis seperti CSV skripsi: `12:31:42.220 WIB`).
+ * Bukan hiasan: tanpa teks tambahan, Excel mengubah `21:42:49.259` menjadi
+ * nilai waktu lalu menampilkannya sebagai `9:42:49 PM` — milidetiknya hilang
+ * dan beda 79 ms antar kolom tidak terlihat sama sekali.
+ */
 function csvRow(r: SensorData): string[] {
   return [
     r.created_at ? wibParts(r.created_at).date : '',
-    txClock(r),
-    r.created_at ? wibParts(r.created_at).clock : '',
+    txClock(r) ? `${txClock(r)} WIB` : '',
+    r.created_at ? `${wibParts(r.created_at).clock} WIB` : '',
     delayMs(r),
     dec(r.soil_saturation, 2),
     dec(r.vibration_freq, 3),

@@ -21,6 +21,7 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <time.h>
+#include <sys/time.h>       // gettimeofday → stempel waktu presisi milidetik
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
 #include <LoRa.h>
@@ -437,6 +438,36 @@ bool sendTelegram(const String& text) {
   return ok;
 }
 
+/**
+ * Jam dinding presisi milidetik dari NTP (`configTime` sudah menyetel TZ ke
+ * WIB, jadi localtime_r menghasilkan jam WIB). `time(nullptr)` hanya memberi
+ * detik; gettimeofday memberi mikrodetik — dipakai supaya baris dataset punya
+ * stempel waktu sehalus CSV skripsi (12:31:42.220, bukan 12:31:42 saja).
+ *
+ * Mengembalikan false kalau NTP belum sinkron: lebih baik database memakai
+ * now() sendiri daripada menulis 1970.
+ */
+bool epochMsNow(uint64_t& outMs) {
+  struct timeval tv;
+  if (gettimeofday(&tv, nullptr) != 0) return false;
+  if (tv.tv_sec <= 1700000000) return false;          // belum sinkron
+  outMs = (uint64_t)tv.tv_sec * 1000ULL + (uint64_t)(tv.tv_usec / 1000);
+  return true;
+}
+
+/** Epoch ms → "YYYY-MM-DDTHH:MM:SS.mmm+07:00" (PostgREST menerima ini apa adanya). */
+bool stampIsoWib(uint64_t epochMs, char* out, size_t outSize) {
+  time_t sec = (time_t)(epochMs / 1000ULL);
+  unsigned msec = (unsigned)(epochMs % 1000ULL);
+  struct tm tmBuf;
+  if (localtime_r(&sec, &tmBuf) == nullptr) return false;
+  int len = snprintf(out, outSize,
+                     "%04d-%02d-%02dT%02d:%02d:%02d.%03u+07:00",
+                     tmBuf.tm_year + 1900, tmBuf.tm_mon + 1, tmBuf.tm_mday,
+                     tmBuf.tm_hour, tmBuf.tm_min, tmBuf.tm_sec, msec);
+  return len > 0 && (size_t)len < outSize;
+}
+
 String formatWaktuWIB() {
   time_t t = time(nullptr);
   if (t > 1700000000) {
@@ -539,20 +570,31 @@ bool pushHeartbeatSupabase() {
 // `delay_ms` = RTT/2 dari paket yang datang membawa field RTT= — jadi angkanya
 // satu paket (±2 dtk) di belakang. Kalau TX belum pernah menerima ACK, field
 // ini tidak ikut dikirim dan kolom delay di CSV dibiarkan kosong, bukan 0.
-bool pushSampleSupabase(const SensorData& d, int level) {
-  char body[256];
+//
+// `rxEpochMs` = jam NTP saat paket LoRa diterima. Dikirim eksplisit sebagai
+// created_at supaya baris mencatat saat terima, bukan saat POST selesai: kirim
+// ke Supabase bisa tertunda sampai beberapa detik dan itu akan menggeser
+// t_terima (sekaligus t_kirim) walau delay-nya benar.
+bool pushSampleSupabase(const SensorData& d, int level, uint64_t rxEpochMs) {
+  char body[288];
   char delayFrag[24] = "";
+  char timeFrag[64]  = "";
+  char iso[40];
+
   if (d.rttMs >= 0.0f) {
     snprintf(delayFrag, sizeof(delayFrag), "\"delay_ms\":%d,", (int)(d.rttMs / 2.0f + 0.5f));
+  }
+  if (rxEpochMs != 0 && stampIsoWib(rxEpochMs, iso, sizeof(iso))) {
+    snprintf(timeFrag, sizeof(timeFrag), "\"created_at\":\"%s\",", iso);
   }
 
   int len = snprintf(body, sizeof(body),
                      "{\"node_id\":\"LADET-TX\",\"soil_saturation\":%.2f,"
                      "\"vibration_freq\":%.3f,\"tilt_angle\":%.2f,\"vbat\":%.2f,"
-                     "%s"
+                     "%s%s"
                      "\"status_level\":\"%s\",\"rssi\":%d,\"snr\":%.2f,"
                      "\"spreading_factor\":\"SF%d\",\"bandwidth_khz\":%d}",
-                     d.sat * 100.0f, d.dg, d.dth, d.vbat, delayFrag,
+                     d.sat * 100.0f, d.dg, d.dth, d.vbat, delayFrag, timeFrag,
                      LEVEL_NAME[level], d.rssi, d.snr,
                      LORA_SF, (int)(LORA_BW / 1000.0f));
   if (len <= 0 || len >= (int)sizeof(body)) return false;
@@ -869,6 +911,12 @@ void publishRealtimeMQTT(const SensorData& d) {
 }
 
 void handleLoRaPacket(int packetSize) {
+  // Diambil PALING AWAL, sebelum Serial/parse/aktuator: ini momen paket benar-
+  // benar diterima radio, dan itu yang dipakai sebagai t_kirim/t_terima di
+  // dataset. Kalau diambil belakangan, antrean POST bisa menggesernya.
+  uint64_t rxEpochMs = 0;
+  epochMsNow(rxEpochMs);   // 0 = NTP belum sinkron → biar database pakai now()
+
   String raw;
   raw.reserve(packetSize + 1);
   while (LoRa.available()) raw += (char)LoRa.read();
@@ -920,7 +968,7 @@ void handleLoRaPacket(int packetSize) {
   // monitor realtime: LCD, relay, buzzer, dan MQTT tetap 2 detik.
   if (millis() - lastSampleLogMs >= SAMPLE_LOG_MS) {
     lastSampleLogMs = millis();
-    pushSampleSupabase(d, level);
+    pushSampleSupabase(d, level, rxEpochMs);
   }
 }
 

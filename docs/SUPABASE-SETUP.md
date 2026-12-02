@@ -170,6 +170,27 @@ Konsekuensi yang harus diperhatikan:
 3. Cek cepat: Serial Monitor RX menampilkan `| delay <angka> ms` di akhir baris
    paket. Kalau tidak ada, berarti salah satu board belum di-flash ulang.
 
+### 8.2 Presisi waktu (milidetik) dan stempel `created_at`
+
+CSV `/data` menulis jam sampai milidetik dengan sufiks ` WIB` — misal
+`21:42:49.259 WIB` — sama seperti CSV skripsi (`12:31:42.220 WIB`).
+
+Dua hal yang membuat ini perlu:
+
+1. **Tanpa milidetik, kolom delay seolah tidak nyambung.** Delay jalur realtime
+   hanya puluhan–ratusan ms, jadi `t_kirim` dan `t_terima` akan tampil
+   `21:42:49` dan `21:42:49` — sama persis.
+2. **Sufiks ` WIB` mencegah Excel mengubah jam jadi nilai waktu.** Kalau sel
+   berisi `21:42:49.259` tanpa teks tambahan, Excel menampilkannya sebagai
+   `9:42:49 PM` dan milidetiknya hilang.
+
+Sejak RX menyetel `created_at` sendiri, waktu terima dicatat **saat paket LoRa
+masuk** (jam NTP RX, presisi ms), bukan saat POST ke Supabase selesai — POST
+bisa tertunda sampai beberapa detik dan itu akan menggeser `t_terima` sekaligus
+`t_kirim`. Kalau NTP belum sinkron saat RX boot, field itu tidak dikirim dan
+database memakai `now()` seperti biasa. Tidak ada kolom baru, jadi tidak perlu
+menjalankan SQL lagi; **hanya RX realtime yang perlu di-flash ulang**.
+
 ## 9. Cek ulang setelah semuanya dipasang
 
 | Yang dicek | Hasil yang benar |
