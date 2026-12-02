@@ -6,11 +6,10 @@ import RxHealthCard from '@/components/RxHealthCard';
 import SensorCard from '@/components/SensorCard';
 import RealtimeChart from '@/components/RealtimeChart';
 import PacketTable from '@/components/PacketTable';
-import type { SF } from '@/components/ScenarioSelector';
 import { formatTimeWIB, calculatePacketLoss } from '@/lib/calculations';
-import { normalizeLevel, soilLevel, vibrationLevel, tiltLevel, applyCalibration } from '@/lib/thresholds';
+import { normalizeLevel, soilLevel, vibrationLevel, tiltLevel } from '@/lib/thresholds';
 import { generateDemoPayload, generateDemoHistory, resetDemoSequence } from '@/lib/demo';
-import { getMqttClient, parsePayload, DEFAULT_MQTT_CONFIG, LADET_TOPICS, CONFIG_STATUS_TOPIC, parseConfigStatus, type ConfigStatus, RX_ONLINE_TOPIC, TX_ONLINE_TOPIC, RX_STATUS_TOPIC, parseRxHealth, type RxHealth, publishDistance } from '@/lib/mqtt';
+import { getMqttClient, parsePayload, DEFAULT_MQTT_CONFIG, LADET_TOPICS, CONFIG_STATUS_TOPIC, parseConfigStatus, type ConfigStatus, type SF, RX_ONLINE_TOPIC, TX_ONLINE_TOPIC, RX_STATUS_TOPIC, parseRxHealth, type RxHealth, publishDistance } from '@/lib/mqtt';
 import { insertSensorData } from '@/lib/supabase';
 import type { LadetPayload } from '@/lib/mqtt';
 import type { SensorData } from '@/lib/supabase';
@@ -181,6 +180,9 @@ export default function DashboardPage() {
   // Konfirmasi config remote dari RX (ladet/config/status): SF/jarak yang
   // benar-benar aktif di TX+RX. null = belum ada info (RX offline/lama).
   const [configStatus, setConfigStatus] = useState<ConfigStatus | null>(null);
+  // Umpan balik tombol jarak: tanpa ini klik yang gagal (broker putus) terlihat
+  // seperti tombol rusak — dulu tombolnya memang mati tanpa penjelasan.
+  const [cfgMsg, setCfgMsg] = useState('');
   // Kehadiran perangkat ASLI (bukan sekadar status browser↔broker):
   // RX via LWT/retained 'ladet/rx/online', TX via paket LoRa yang diterima RX.
   const [rxOnline, setRxOnline] = useState<boolean | null>(null);
@@ -284,10 +286,7 @@ export default function DashboardPage() {
 
     // ── STATUS REALTIME: selalu diperbarui, apa pun mode yang aktif ──
     // (kartu status, QoS, peta warga tetap hidup walau pengujian berjalan)
-    setLive({
-      ...p,
-      level: applyCalibration(p.level, p.soil_saturation, p.vibration_freq, p.tilt_angle),
-    });
+    setLive(p);
     setLastUpdate(formatTimeWIB(new Date()));
     // Metadata radio terakhir (untuk pengisian CSV, lihat lastMetaRef).
     lastMetaRef.current = {
@@ -1016,12 +1015,17 @@ export default function DashboardPage() {
             <div className="mt-1 flex gap-2 flex-wrap">
               {[100, 300, 700, 1000].map(d => (
                 <button key={d}
-                  disabled={demo || !connected || testActive}
+                  disabled={demo || testActive}
                   onClick={() => {
                     const c = mqttRef.current;
-                    if (c?.connected) publishDistance(c, d);
+                    if (!c?.connected) {
+                      setCfgMsg(`Belum terkirim: browser tidak tersambung ke broker. Cek internet lalu coba lagi.`);
+                      return;
+                    }
+                    publishDistance(c, d);
+                    setCfgMsg(`Jarak ${d} m dikirim ke RX — menunggu konfirmasi (diterapkan saat kanal sunyi).`);
                   }}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors disabled:opacity-40
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors disabled:opacity-40 disabled:cursor-not-allowed
                     ${live.distance_m === d
                       ? 'bg-gray-800 text-white border-gray-800'
                       : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}`}>
@@ -1032,8 +1036,16 @@ export default function DashboardPage() {
             <p className="mt-1 text-[10px] text-gray-400">
               Dikirim ke RX lewat <code>ladet/config/distance</code>; RX menerapkannya saat
               kanal sunyi. Jarak aktif yang dilaporkan RX: <b>{live.distance_m} m</b>.
-              {testActive && ' Dikunci selama pengujian 50 paket berjalan.'}
+              {testActive && ' Dikunci selama pengujian 50 paket berjalan — tekan "Kembali ke Realtime" dulu.'}
             </p>
+            {cfgMsg && (
+              <p className="mt-1 text-[10px] font-semibold text-amber-700">{cfgMsg}</p>
+            )}
+            {configStatus?.state === 'applied' && configStatus.distance != null && (
+              <p className="mt-1 text-[10px] font-semibold text-green-700">
+                ✅ RX mengonfirmasi jarak aktif: {configStatus.distance} m
+              </p>
+            )}
 
             {configStatus?.state && configStatus.state !== 'idle' && (
               <p className="mt-2 text-xs text-amber-700">

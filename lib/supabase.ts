@@ -156,3 +156,39 @@ export async function fetchAlertHistory(limit = 200): Promise<AlertRow[]> {
   return (data ?? []) as AlertRow[];
 }
 
+/**
+ * Hapus baris riwayat di database.
+ *
+ * Mengembalikan pesan galat, atau null kalau berhasil. `select('id')` dipakai
+ * supaya jumlah baris yang benar-benar terhapus bisa diperiksa: kalau RLS
+ * menolak DELETE, Supabase membalas 200 dengan 0 baris — tanpa pemeriksaan ini
+ * UI akan mengira berhasil lalu polling mengembalikan barisnya 30 detik
+ * kemudian.
+ */
+export async function deleteAlertRows(ids: number[]): Promise<string | null> {
+  if (!SUPABASE_ENABLED || ids.length === 0) return null;
+  const { data, error } = await supabase.from('ladet_alerts').delete().in('id', ids).select('id');
+  if (error) {
+    console.warn('[Supabase] deleteAlertRows:', error.message);
+    return error.message;
+  }
+  if (!data || data.length === 0) {
+    return 'ditolak database (0 baris terhapus) — policy DELETE belum ada, jalankan supabase/schema.sql';
+  }
+  return null;
+}
+
+/** Hapus seluruh riwayat di database. */
+export async function deleteAllAlertRows(): Promise<string | null> {
+  if (!SUPABASE_ENABLED) return null;
+  const { data, error } = await supabase.from('ladet_alerts').delete().gte('id', 0).select('id');
+  if (error) {
+    console.warn('[Supabase] deleteAllAlertRows:', error.message);
+    return error.message;
+  }
+  if (!data || data.length === 0) {
+    return 'ditolak database (0 baris terhapus) — policy DELETE belum ada, jalankan supabase/schema.sql';
+  }
+  return null;
+}
+

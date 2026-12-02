@@ -92,13 +92,40 @@ anon key salah.
 3. Buka https://ladet.vercel.app/riwayat → entri muncul, dan tombol
    **⬇ Unduh Riwayat (CSV)** mengunduh seluruh riwayat dari database.
 
+## 7. Izinkan tombol hapus riwayat
+
+Tombol **🗑 Hapus semua** dan ikon 🗑 per baris di `/riwayat` memanggil
+`DELETE` ke `ladet_alerts`. `schema.sql` versi lama **tidak** punya policy
+delete, jadi Supabase membalas 200 dengan 0 baris dan UI menampilkan
+"ditolak database (0 baris terhapus)".
+
+Jalankan sekali di Supabase → **SQL Editor**:
+
+```sql
+drop policy if exists "ladet_alerts delete anon" on public.ladet_alerts;
+create policy "ladet_alerts delete anon"
+  on public.ladet_alerts
+  for delete
+  to anon
+  using (true);
+```
+
+Kalau tidak mau anon bisa menghapus, **jangan** jalankan SQL di atas dan hapus
+riwayat lewat SQL Editor:
+
+```sql
+delete from public.ladet_alerts;                                  -- semua
+delete from public.ladet_alerts where id = 43;                    -- satu baris
+delete from public.ladet_alerts where created_at < now() - interval '30 days';
+```
+
 ---
 
 ## Yang perlu diketahui
 
 | Hal | Penjelasan |
 |---|---|
-| Kunci ada di firmware | Siapa pun yang memegang board bisa membaca anon key. Dengan aturan di `schema.sql`, kunci itu hanya bisa **menambah** dan **membaca** baris — tidak bisa mengubah atau menghapus. |
+| Kunci ada di firmware | Siapa pun yang memegang board bisa membaca anon key. Dengan aturan di `schema.sql`, kunci itu bisa **menambah**, **membaca**, dan (sejak tombol hapus ada) **menghapus** baris riwayat — tetapi tidak bisa mengubahnya. Kalau nanti dipakai sungguhan, ganti policy hapus menjadi `to authenticated`. |
 | Kalau internet mati | POST gagal, peringatan tetap tersimpan di `ladet/alert/log` (MQTT retained) dan terkirim ke Telegram. Tidak ada antrean ulang. |
 | Loop sempat terhenti | Kirim Telegram + POST database masing-masing bisa memblokir ±2,5 detik. Selama itu 1–2 paket LoRa terlewat. Ini hanya terjadi saat level berubah, bukan terus-menerus. |
 | Biaya | Free tier Supabase: 500 MB database. Satu peringatan ±120 byte → puluhan ribu baris masih aman. |

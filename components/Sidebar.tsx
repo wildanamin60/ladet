@@ -7,7 +7,7 @@ import { logout } from '@/lib/auth';
 const NAV = [
   { href: '/dashboard',  label: 'Dashboard',  icon: '📊', desc: 'Data real-time' },
   { href: '/analisis',   label: 'Analisis',   icon: '📈', desc: 'QoS & skenario' },
-  { href: '/pengaturan', label: 'Pengaturan', icon: '⚙️', desc: 'MQTT & alert' },
+  { href: '/pengaturan', label: 'Referensi',  icon: '📚', desc: 'Topik & ambang' },
 ];
 
 export default function Sidebar() {

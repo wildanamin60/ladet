@@ -14,7 +14,7 @@
 
 #define SDA_PIN   21
 #define SCL_PIN   22
-#define SOIL_PIN  34
+#define SOIL_PIN  32
 
 Adafruit_ADXL345_Unified adxl(12345);
 Adafruit_BNO055 bno(55, 0x28);

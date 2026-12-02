@@ -335,10 +335,8 @@ export function parsePayload(topic: string, message: Buffer | string): Partial<L
   }
 }
 
-/** Publish konfigurasi SF ke ESP32 via MQTT */
-export function publishSF(client: MqttClient, sf: 'SF7' | 'SF9' | 'SF12'): void {
-  client.publish('ladet/config/sf', sf, { retain: true });
-}
+/** Spreading factor yang dipakai firmware (tidak bisa diubah dari web). */
+export type SF = 'SF7' | 'SF9' | 'SF12';
 
 /** Publish jarak pengujian ke ESP32 via MQTT */
 export function publishDistance(client: MqttClient, distanceM: number): void {

@@ -3,7 +3,7 @@
 import { useEffect, useState, useRef } from 'react';
 import Link from 'next/link';
 import { formatTimeWIB } from '@/lib/calculations';
-import { FIRMWARE_THRESHOLDS, applyCalibration } from '@/lib/thresholds';
+import { FIRMWARE_THRESHOLDS } from '@/lib/thresholds';
 import { getMqttClient, parsePayload, DEFAULT_MQTT_CONFIG, LADET_TOPICS, RX_ONLINE_TOPIC } from '@/lib/mqtt';
 import { supabase, SUPABASE_ENABLED, fetchAlertHistory, type AlertRow } from '@/lib/supabase';
 import { loadAlertHistory, HISTORY_EVENT, recordLevel } from '@/lib/alertHistory';
@@ -258,20 +258,9 @@ export default function HomePage() {
       if (!parsed) return;
       console.log('[Home]  Message received:', topic, parsed);
 
-      // Gabungkan dengan payload terakhir dari RX.
-      //
-      // Status dasar tetap dari firmware TX (tupoksi per sensor). Ambang di
-      // halaman Pengaturan hanya boleh MENAIKKAN level, tidak menurunkannya,
-      // jadi keputusan firmware tidak pernah "dilunakkan" oleh dashboard.
+      // Gabungkan dengan payload terakhir dari RX. Status dasar tetap dari
+      // firmware TX (tupoksi per sensor) — web tidak menaikkan/menurunkan level.
       const merged = { ...(dataRef.current ?? emptyPayload()), ...parsed } as LadetPayload;
-      // Ambang dari halaman Pengaturan diterapkan di sini (bukan saat render):
-      // hanya bisa MENAIKKAN level, status dasar tetap dari firmware TX.
-      merged.level = applyCalibration(
-        merged.level,
-        merged.soil_saturation,
-        merged.vibration_freq,
-        merged.tilt_angle
-      );
       dataRef.current = merged;
       setData(merged);
       setLastUpdate(formatTimeWIB(new Date()));

@@ -18,6 +18,7 @@ export interface AlertEntry {
 
 const HISTORY_KEY = 'ladet_alert_history_v2';
 const LAST_LEVEL_KEY = 'ladet_alert_last_level';
+const DELETED_KEY = 'ladet_alert_deleted_v1';
 
 export const HISTORY_MAX = 200;
 
@@ -42,13 +43,82 @@ function dedupeKey(e: AlertEntry): string {
   return `${e.level}|${e.created_at}`;
 }
 
+/**
+ * Kunci peringatan yang sudah DIHAPUS user.
+ *
+ * Tanpa daftar ini, entri yang dihapus akan muncul lagi: RX mem-publish ulang
+ * topik retained `ladet/alert/log` setiap kali MQTT tersambung, dan
+ * `AlertRecorder` menyalinnya kembali ke localStorage. Jadi penghapusan harus
+ * meninggalkan "tombstone", bukan cuma membuang barisnya.
+ */
+function entryKey(e: { level: string; created_at: string }): string {
+  const t = new Date(e.created_at).getTime();
+  return `${e.level}|${Number.isFinite(t) ? Math.floor(t / 60_000) : e.created_at}`;
+}
+
+export function loadDeletedKeys(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const arr = JSON.parse(localStorage.getItem(DELETED_KEY) ?? '[]');
+    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveDeletedKeys(keys: string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(DELETED_KEY, JSON.stringify(keys.slice(-400)));
+  } catch {
+    /* kuota penuh — penghapusan tetap berlaku untuk sesi ini */
+  }
+}
+
+export function isAlertDeleted(e: { level: string; created_at: string }): boolean {
+  return loadDeletedKeys().includes(entryKey(e));
+}
+
+/**
+ * Hapus sebagian/semua riwayat di perangkat ini + tandai agar tidak kembali
+ * dari log retained RX. `entries` kosong = hapus semua yang tersimpan.
+ * Mengembalikan jumlah entri yang dibuang.
+ */
+export function deleteAlertHistory(entries?: AlertEntry[]): number {
+  if (typeof window === 'undefined') return 0;
+  const current = loadAlertHistory();
+  const targets = entries ?? current;
+  if (targets.length === 0 && entries === undefined) {
+    // Tetap tandai semua yang ada di localStorage (kalau loadAlertHistory
+    // menyaring tombstone lama, current bisa kosong).
+    const raw = (() => {
+      try { return JSON.parse(localStorage.getItem(HISTORY_KEY) ?? '[]') as AlertEntry[]; } catch { return []; }
+    })();
+    saveDeletedKeys([...loadDeletedKeys(), ...raw.map(entryKey)]);
+  } else {
+    saveDeletedKeys([...loadDeletedKeys(), ...targets.map(entryKey)]);
+  }
+
+  const drop = new Set(targets.map(entryKey));
+  const kept = current.filter((e) => !drop.has(entryKey(e)));
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(kept));
+  } catch {
+    /* abaikan */
+  }
+  window.dispatchEvent(new CustomEvent(HISTORY_EVENT));
+  return current.length - kept.length;
+}
+
 export function loadAlertHistory(): AlertEntry[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = localStorage.getItem(HISTORY_KEY);
     if (!raw) return [];
     const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? arr.filter(isEntry) : [];
+    if (!Array.isArray(arr)) return [];
+    const deleted = new Set(loadDeletedKeys());
+    return arr.filter(isEntry).filter((e) => !deleted.has(entryKey(e)));
   } catch {
     return [];
   }
@@ -89,7 +159,10 @@ export function ingestAlerts(entries: AlertEntry[]): number {
   if (typeof window === 'undefined' || entries.length === 0) return 0;
   const existing = loadAlertHistory();
   const seen = new Set(existing.map(dedupeKey));
-  const added = entries.filter((e) => !seen.has(dedupeKey(e)));
+  const deleted = new Set(loadDeletedKeys());
+  const added = entries.filter(
+    (e) => !seen.has(dedupeKey(e)) && !deleted.has(entryKey(e))
+  );
   if (added.length === 0) return 0;
   saveAlertHistory([...added, ...existing]);
   // Samakan penanda level supaya data live berikutnya tidak mencatat ulang
@@ -103,7 +176,7 @@ export function ingestAlerts(entries: AlertEntry[]): number {
 
 export function clearAlertHistory(): void {
   if (typeof window === 'undefined') return;
-  localStorage.removeItem(HISTORY_KEY);
+  deleteAlertHistory();
   localStorage.removeItem(LAST_LEVEL_KEY);
   window.dispatchEvent(new CustomEvent(HISTORY_EVENT));
 }

@@ -3,11 +3,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { formatTimeWIB } from '@/lib/calculations';
-import { fetchAlertHistory, SUPABASE_ENABLED, type AlertRow } from '@/lib/supabase';
+import {
+  fetchAlertHistory,
+  SUPABASE_ENABLED,
+  deleteAlertRows,
+  deleteAllAlertRows,
+  type AlertRow,
+} from '@/lib/supabase';
 import {
   ALERT_MESSAGE,
   HISTORY_EVENT,
   HISTORY_MAX,
+  deleteAlertHistory,
   loadAlertHistory,
   type AlertEntry,
   type AlertLevel,
@@ -23,15 +30,22 @@ const LEVEL_ICON: Record<string, string> = {
   aman: '✅', 'hati-hati': '⚠️', waspada: '‼️', bahaya: '🚨',
 };
 
+/** Entri riwayat + id baris database (kalau ada) supaya bisa dihapus. */
+type Item = AlertEntry & { dbId?: number };
+
 function levelFromRow(n: number): AlertLevel {
   if (n === 3) return 'bahaya';
   if (n === 2) return 'waspada';
   return 'hati-hati';
 }
 
-function rowToEntry(r: AlertRow): AlertEntry {
+function rowToEntry(r: AlertRow): Item {
   const level = levelFromRow(r.level);
-  return { level, message: ALERT_MESSAGE[level], created_at: r.created_at };
+  return { level, message: ALERT_MESSAGE[level], created_at: r.created_at, dbId: r.id };
+}
+
+function sameEntry(a: Item, b: Item): boolean {
+  return a.level === b.level && a.created_at === b.created_at;
 }
 
 function dayKey(d: Date): string {
@@ -72,10 +86,14 @@ function fromInputValue(s: string): Date {
 }
 
 export default function RiwayatPage() {
-  const [alerts, setAlerts] = useState<AlertEntry[]>([]);
+  const [alerts, setAlerts] = useState<Item[]>([]);
   const [ready, setReady] = useState(false);
   const [source, setSource] = useState<'db' | 'local'>('local');
   const [selected, setSelected] = useState<Date>(new Date());
+  // Konfirmasi hapus: 'all' atau satu entri.
+  const [confirmTarget, setConfirmTarget] = useState<'all' | Item | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
   const inited = useRef(false);
 
   // Sumber utama: database (diisi firmware RX, jadi tetap lengkap walau web tutup).
@@ -84,10 +102,10 @@ export default function RiwayatPage() {
     let cancelled = false;
     // Semua setState dibungkus fungsi (bukan langsung di badan effect) supaya
     // tidak memicu lint react-hooks/set-state-in-effect. Perilaku tetap sama.
-    function applyRows(rows: AlertEntry[]) {
+    function applyRows(rows: Item[]) {
       if (cancelled) return;
       setSource('db');
-      if (rows.length > 0) setAlerts(rows);
+      setAlerts(rows);
       setReady(true);
     }
     async function load() {
@@ -165,6 +183,42 @@ export default function RiwayatPage() {
     URL.revokeObjectURL(link.href);
   }
 
+  async function runDelete() {
+    if (!confirmTarget || busy) return;
+    setBusy(true);
+    setNotice('');
+
+    const isAll = confirmTarget === 'all';
+    const targets: Item[] = isAll ? alerts : [confirmTarget];
+    const ids = targets
+      .map((t) => t.dbId)
+      .filter((x): x is number => typeof x === 'number');
+
+    // Database dulu. Kalau ditolak (policy DELETE belum ada), baris TIDAK
+    // dihapus lokal: 30 detik kemudian polling mengembalikannya sehingga
+    // penghapusan terlihat "tidak jalan".
+    if (SUPABASE_ENABLED) {
+      const err = isAll ? await deleteAllAlertRows() : ids.length ? await deleteAlertRows(ids) : null;
+      if (err) {
+        setBusy(false);
+        setConfirmTarget(null);
+        setNotice(
+          `Gagal menghapus: ${err}`
+        );
+        return;
+      }
+    }
+
+    // Tombstone di perangkat ini: log retained RX tidak boleh menghidupkan lagi.
+    deleteAlertHistory(
+      targets.map(({ level, message, created_at }) => ({ level, message, created_at }))
+    );
+    setAlerts((prev) => (isAll ? [] : prev.filter((a) => !targets.some((t) => sameEntry(t, a)))));
+    setBusy(false);
+    setConfirmTarget(null);
+    setNotice(isAll ? `Semua riwayat dihapus (${targets.length} entri).` : '1 peringatan dihapus.');
+  }
+
   return (
     <main className="flex flex-col min-h-screen text-white" style={{ background: 'linear-gradient(180deg, #0f172a 0%, #1e293b 100%)' }}>
       <header className="bg-black/20 backdrop-blur border-b border-white/10 px-4 py-3 sticky top-0 z-40">
@@ -209,15 +263,31 @@ export default function RiwayatPage() {
               style={{ colorScheme: 'dark' }}
             />
           </div>
-          <button
-            type="button"
-            onClick={exportCSV}
-            disabled={alerts.length === 0}
-            className="w-full rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-40 disabled:cursor-not-allowed px-3 py-2 text-sm font-bold text-white transition-colors"
-          >
-            ⬇ Unduh Riwayat (CSV)
-          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={exportCSV}
+              disabled={alerts.length === 0}
+              className="rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-40 disabled:cursor-not-allowed px-3 py-2 text-xs font-bold text-white transition-colors"
+            >
+              ⬇ Unduh CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmTarget('all')}
+              disabled={alerts.length === 0}
+              className="rounded-xl bg-red-600/80 hover:bg-red-600 disabled:opacity-40 disabled:cursor-not-allowed px-3 py-2 text-xs font-bold text-white transition-colors"
+            >
+              🗑 Hapus semua
+            </button>
+          </div>
         </div>
+
+        {notice && (
+          <p className="text-[11px] font-semibold text-amber-200 bg-amber-900/40 border border-amber-400/40 rounded-xl px-3 py-2">
+            {notice}
+          </p>
+        )}
 
         {!ready ? (
           <p className="text-center text-white/50 py-10">Memuat…</p>
@@ -258,6 +328,14 @@ export default function RiwayatPage() {
                   <span className="text-[10px] text-white/50 font-mono shrink-0 whitespace-nowrap">
                     {formatTimeWIB(a.created_at)}
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmTarget(a)}
+                    aria-label={`Hapus peringatan ${LEVEL_TITLE[a.level]} ${formatTimeWIB(a.created_at)}`}
+                    className="shrink-0 w-8 h-8 flex items-center justify-center rounded-lg bg-white/10 hover:bg-red-600 text-white transition-colors"
+                  >
+                    🗑
+                  </button>
                 </li>
               ))}
             </ul>
@@ -274,6 +352,46 @@ export default function RiwayatPage() {
           Teknik Elektro · Universitas Jember
         </p>
       </div>
+
+      {/* Konfirmasi hapus */}
+      {confirmTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4"
+          onClick={() => { if (!busy) setConfirmTarget(null); }}
+        >
+          <div
+            className="w-full max-w-xs rounded-2xl border border-white/20 bg-slate-800 p-5 text-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-sm font-bold mb-1">
+              {confirmTarget === 'all' ? 'Hapus semua riwayat?' : 'Hapus peringatan ini?'}
+            </h3>
+            <p className="text-[11px] text-white/70 mb-4 leading-relaxed">
+              {confirmTarget === 'all'
+                ? `Semua ${alerts.length} peringatan di database dihapus untuk semua perangkat. Tindakan ini tidak bisa dibatalkan.`
+                : 'Entri ini dihapus dari database dan dari perangkat ini. Tindakan ini tidak bisa dibatalkan.'}
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmTarget(null)}
+                disabled={busy}
+                className="flex-1 rounded-xl py-2 text-sm font-bold bg-white/10 hover:bg-white/20 disabled:opacity-40 transition-colors"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={runDelete}
+                disabled={busy}
+                className="flex-1 rounded-xl py-2 text-sm font-bold bg-red-600 hover:bg-red-500 disabled:opacity-40 transition-colors"
+              >
+                {busy ? 'Menghapus…' : 'Ya, hapus'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

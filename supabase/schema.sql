@@ -36,7 +36,20 @@ create policy "ladet_alerts select anon"
   to anon
   using (true);
 
--- Tidak ada policy update/delete: anon tidak bisa mengubah atau menghapus.
+-- Hapus riwayat dari panel Engineer (tombol "Hapus semua" / ikon 🗑 di /riwayat).
+--
+-- CATATAN KEAMANAN: policy ini memberi izin hapus ke role anon. Anon key sudah
+-- tertanam di firmware RX, jadi siapa pun yang memegang board bisa menghapus
+-- riwayat. Risikonya setara dengan policy insert di atas (dengan kunci yang
+-- sama, siapa pun bisa menyuntik peringatan palsu). Untuk skripsi ini dapat
+-- diterima; kalau nanti dipakai sungguhan, ganti dengan Supabase Auth +
+-- policy `to authenticated` dan hapus policy anon ini.
+drop policy if exists "ladet_alerts delete anon" on public.ladet_alerts;
+create policy "ladet_alerts delete anon"
+  on public.ladet_alerts
+  for delete
+  to anon
+  using (true);
 
 -- Denyut harian RX: bukti perangkat masih hidup, sekaligus penjaga agar
 -- project free tier tidak di-pause karena 7 hari tanpa aktivitas.
