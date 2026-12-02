@@ -582,13 +582,7 @@ bool pushSampleSupabase(const SensorData& d, int level, uint64_t rxEpochMs) {
   char iso[40];
 
   if (d.rttMs >= 0.0f) {
-    // Hanya dikirim kalau benar-benar > 0. 0 ms tidak mungkin nyata di jalur ini
-    // (airtime LoRa 30–70 ms); kalau sampai 0, fieldnya dibiarkan tidak ada
-    // supaya dashboard menampilkan "—" dan CSV-nya kosong, bukan angka 0.
-    int half = (int)(d.rttMs / 2.0f + 0.5f);
-    if (half > 0) {
-      snprintf(delayFrag, sizeof(delayFrag), "\"delay_ms\":%d,", half);
-    }
+    snprintf(delayFrag, sizeof(delayFrag), "\"delay_ms\":%d,", (int)(d.rttMs / 2.0f + 0.5f));
   }
   if (rxEpochMs != 0 && stampIsoWib(rxEpochMs, iso, sizeof(iso))) {
     snprintf(timeFrag, sizeof(timeFrag), "\"created_at\":\"%s\",", iso);
