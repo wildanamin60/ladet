@@ -14,7 +14,7 @@
  *
  * Hardware : ESP32 + LoRa SX1278 + Relay 4CH + LCD 20x4 I2C (opsional)
  * Wiring   : LoRa SCK=18, MISO=19, MOSI=23, SS=5, RST=14, DIO0=4
- *            Relay Hijau=27, Kuning=26, Merah+Buzzer=25, BuzzerWaspada=33
+ *            Relay Hijau=27, Kuning=26, Merah=25, BuzzerSirine=33
  *            LCD SDA=21, SCL=22
  */
 
@@ -81,10 +81,10 @@ const char* TX_ONLINE_TOPIC = "ladet/tx/online";
 #define LORA_SF         7
 #define LORA_SYNC_WORD  0x12
 
-#define PIN_LED_RED     25   // merah + buzzer BAHAYA
-#define PIN_LED_YELLOW  26
-#define PIN_LED_GREEN   27
-#define PIN_BUZZER      33   // buzzer WASPADA
+#define PIN_LED_RED     25   // merah: WASPADA + BAHAYA
+#define PIN_LED_YELLOW  26   // kuning: HATI-HATI
+#define PIN_LED_GREEN   27   // hijau: AMAN
+#define PIN_BUZZER      33   // sirine: BAHAYA saja
 #define RELAY_ACTIVE_LOW 0   // 0 = aktif HIGH, 1 = aktif LOW
 
 #define LCD_SDA         21
@@ -288,10 +288,11 @@ int statusToLevel(const char* status) {
 
 void applyActuators(int level) {
   if (level < 0) return;
+  // Satu indikator menyala pada satu waktu; sirine hanya di BAHAYA.
   applyRelayChannel(0, PIN_LED_GREEN,  level == 0);
-  applyRelayChannel(1, PIN_LED_YELLOW, level == 1 || level == 2);
-  applyRelayChannel(2, PIN_BUZZER,     level == 2);  // WASPADA; BAHAYA punya buzzer sendiri di kanal merah
-  applyRelayChannel(3, PIN_LED_RED,    level == 3);
+  applyRelayChannel(1, PIN_LED_YELLOW, level == 1);
+  applyRelayChannel(2, PIN_BUZZER,     level == 3);
+  applyRelayChannel(3, PIN_LED_RED,    level == 2 || level == 3);
 
   if (level != lastActuatorLevel) {
     Serial.printf("🔔 AKTUATOR → %s\n", LEVEL_NAME[level]);
