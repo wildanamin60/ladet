@@ -343,6 +343,11 @@ export function publishDistance(client: MqttClient, distanceM: number): void {
   client.publish('ladet/config/distance', String(distanceM), { retain: true });
 }
 
+/** Publish perubahan Spreading Factor (SF7/SF9/SF12) ke RX skripsi via MQTT */
+export function publishSF(client: MqttClient, sf: SF): void {
+  client.publish('ladet/config/sf', sf, { retain: true });
+}
+
 export const DEFAULT_MQTT_CONFIG: MqttConfig = {
   brokerUrl: process.env.NEXT_PUBLIC_MQTT_BROKER_URL ?? 'wss://broker.hivemq.com:8884/mqtt',
 };

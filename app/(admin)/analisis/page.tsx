@@ -8,8 +8,11 @@ import {
   LADET_TOPICS,
   parsePayload,
   DEFAULT_MQTT_CONFIG,
+  CONFIG_STATUS_TOPIC,
+  parseConfigStatus,
+  publishSF,
 } from '@/lib/mqtt';
-import type { LadetPayload } from '@/lib/mqtt';
+import type { ConfigStatus, LadetPayload } from '@/lib/mqtt';
 
 const FORMULAS = [
   { name: 'Delay',          formula: 'Delay = t_terima − t_kirim (ms)' },
@@ -123,6 +126,8 @@ export default function AnalisisPage() {
   const [rows, setRows] = useState<Row[]>(SKELETON);
   const [connected, setConnected] = useState(false);
   const [packetCount, setPacketCount] = useState(0);
+  const [sfStatus, setSfStatus] = useState<ConfigStatus | null>(null);
+  const [requestedSf, setRequestedSf] = useState<SF | null>(null);
   const packetsRef = useRef(0);
 
   const [selected, setSelected] = useState<string | null>(null);
@@ -134,9 +139,15 @@ export default function AnalisisPage() {
     const onConnect = () => {
       setConnected(true);
       LADET_TOPICS.forEach(t => client.subscribe(t));
+      client.subscribe(CONFIG_STATUS_TOPIC);
     };
     const onDisconnect = () => setConnected(false);
     const onMessage = (topic: string, message: Buffer) => {
+      if (topic === CONFIG_STATUS_TOPIC) {
+        const st = parseConfigStatus(message);
+        if (st) setSfStatus(st);
+        return;
+      }
       if (topic !== 'ladet/data') return;
       const payload = parsePayload(topic, message.toString());
       if (!payload) return;
@@ -205,6 +216,33 @@ export default function AnalisisPage() {
       </header>
 
       <div className="px-4 py-4 flex flex-col gap-5 max-w-4xl mx-auto">
+
+        <section className="bg-white border border-gray-200 rounded-xl px-3 py-2.5 flex flex-wrap items-center gap-2">
+          <span className="text-xs font-bold text-gray-700 mr-1">Ganti SF (Skripsi):</span>
+          {(['SF7', 'SF9', 'SF12'] as SF[]).map(sf => (
+            <button
+              key={sf}
+              disabled={!connected}
+              onClick={() => {
+                setRequestedSf(sf);
+                publishSF(getMqttClient(DEFAULT_MQTT_CONFIG), sf);
+              }}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors disabled:opacity-40 ${
+                requestedSf === sf
+                  ? 'bg-blue-600 text-white border-blue-600'
+                  : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100'
+              }`}
+            >
+              {sf}
+            </button>
+          ))}
+          {sfStatus && (
+            <span className="ml-auto text-[11px] text-gray-500">
+              Status: <strong>{sfStatus.state ?? '—'}</strong>
+              {sfStatus.sf ? ` · SF${sfStatus.sf}` : ''}
+            </span>
+          )}
+        </section>
 
         {packetCount === 0 && (
           <p className="text-[11px] text-gray-500 bg-white border border-dashed border-gray-300 rounded-xl px-3 py-2">
