@@ -9,7 +9,7 @@ import PacketTable from '@/components/PacketTable';
 import { formatTimeWIB, calculatePacketLoss } from '@/lib/calculations';
 import { normalizeLevel, soilLevel, vibrationLevel, tiltLevel } from '@/lib/thresholds';
 import { generateDemoPayload, generateDemoHistory, resetDemoSequence } from '@/lib/demo';
-import { getMqttClient, parsePayload, DEFAULT_MQTT_CONFIG, LADET_TOPICS, CONFIG_STATUS_TOPIC, parseConfigStatus, type ConfigStatus, type SF, RX_ONLINE_TOPIC, TX_ONLINE_TOPIC, RX_STATUS_TOPIC, parseRxHealth, type RxHealth, publishDistance } from '@/lib/mqtt';
+import { getMqttClient, parsePayload, DEFAULT_MQTT_CONFIG, LADET_TOPICS, CONFIG_STATUS_TOPIC, parseConfigStatus, type ConfigStatus, type SF, RX_ONLINE_TOPIC, TX_ONLINE_TOPIC, RX_STATUS_TOPIC, parseRxHealth, type RxHealth, publishDistance, publishSF } from '@/lib/mqtt';
 import type { LadetPayload } from '@/lib/mqtt';
 import type { SensorData } from '@/lib/supabase';
 import type { ChartPoint } from '@/components/RealtimeChart';
@@ -182,6 +182,8 @@ export default function DashboardPage() {
   // Umpan balik tombol jarak: tanpa ini klik yang gagal (broker putus) terlihat
   // seperti tombol rusak — dulu tombolnya memang mati tanpa penjelasan.
   const [cfgMsg, setCfgMsg] = useState('');
+  const [sfToast, setSfToast] = useState<{ text: string; tone: 'info' | 'success' | 'error' } | null>(null);
+  const waitingSfRef = useRef<SF | null>(null);
   // Kehadiran perangkat ASLI (bukan sekadar status browser↔broker):
   // RX via LWT/retained 'ladet/rx/online', TX via paket LoRa yang diterima RX.
   const [rxOnline, setRxOnline] = useState<boolean | null>(null);
@@ -523,7 +525,19 @@ export default function DashboardPage() {
         return;
       }
       if (topic === CONFIG_STATUS_TOPIC) {
-        setConfigStatus(parseConfigStatus(msg));
+        const parsed = parseConfigStatus(msg);
+        setConfigStatus(parsed);
+        if (parsed && waitingSfRef.current) {
+          if (parsed.state === 'applied' && parsed.sf) {
+            setSfToast({ text: `✅ Berhasil mengganti SF ke SF${parsed.sf} (TX & RX terkonfirmasi).`, tone: 'success' });
+            waitingSfRef.current = null;
+          } else if (parsed.state === 'tx_unconfirmed') {
+            setSfToast({ text: `⏳ Menunggu konfirmasi TX untuk ${waitingSfRef.current} (dicoba lagi paket berikutnya).`, tone: 'info' });
+          } else if (parsed.state === 'rejected') {
+            setSfToast({ text: `❌ Ganti SF ditolak (pastikan RX memakai firmware -sf).`, tone: 'error' });
+            waitingSfRef.current = null;
+          }
+        }
         rxEvidenceAtRef.current = Date.now();
         setRxOnline(true);
         setRxSeenAt(Date.now());
@@ -1031,6 +1045,36 @@ export default function DashboardPage() {
               </p>
             )}
 
+            <p className="mt-3 text-xs font-semibold text-gray-600">Ganti SF (Skripsi)</p>
+            <div className="mt-1 flex gap-2 flex-wrap">
+              {(['SF7', 'SF9', 'SF12'] as SF[]).map(targetSf => (
+                <button key={targetSf}
+                  disabled={demo || testActive}
+                  onClick={() => {
+                    const c = mqttRef.current;
+                    if (!c?.connected) {
+                      setSfToast({ text: 'Belum terkirim: browser tidak tersambung ke broker.', tone: 'error' });
+                      return;
+                    }
+                    if (!window.confirm(`Apakah yakin ingin mengganti SF ke ${targetSf}? TX dan RX akan berpindah ke ${targetSf}.`)) {
+                      return;
+                    }
+                    waitingSfRef.current = targetSf;
+                    publishSF(c, targetSf);
+                    setSfToast({ text: `Sedang mengganti SF ke ${targetSf}...`, tone: 'info' });
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors disabled:opacity-40 disabled:cursor-not-allowed
+                    ${live.spreading_factor === targetSf
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}`}>
+                  {targetSf}
+                </button>
+              ))}
+            </div>
+            <p className="mt-1 text-[10px] text-gray-400">
+              Khusus firmware <code>-sf</code>: mengubah SF di RX dan TX lewat handshake LoRa. SF aktif: <b>{live.spreading_factor}</b>.
+            </p>
+
             {configStatus?.state && configStatus.state !== 'idle' && (
               <p className="mt-2 text-xs text-amber-700">
                 RX melaporkan status config: {configStatus.state}
@@ -1157,6 +1201,28 @@ export default function DashboardPage() {
         </div>
 
       </div>
+      {sfToast && (
+        <div
+          role="status"
+          className={`fixed bottom-20 right-4 z-50 max-w-xs rounded-xl px-3.5 py-2.5 text-xs font-semibold shadow-lg border flex items-center gap-2 ${
+            sfToast.tone === 'success'
+              ? 'bg-green-50 text-green-800 border-green-200'
+              : sfToast.tone === 'error'
+              ? 'bg-red-50 text-red-800 border-red-200'
+              : 'bg-blue-50 text-blue-800 border-blue-200'
+          }`}
+        >
+          <span className="flex-1">{sfToast.text}</span>
+          <button
+            type="button"
+            onClick={() => setSfToast(null)}
+            className="text-current opacity-60 hover:opacity-100 font-bold"
+            aria-label="Tutup"
+          >
+            ✕
+          </button>
+        </div>
+      )}
     </main>
   );
 }
