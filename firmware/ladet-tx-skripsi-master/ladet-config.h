@@ -16,7 +16,7 @@
 // tanah > SOIL_THRESHOLD        → HATI-HATI
 // getaran > DELTA_G_THRESHOLD   → WASPADA
 // kemiringan > DELTA_THETA      → BAHAYA
-#define SOIL_THRESHOLD           0.60f
+#define SOIL_THRESHOLD           0.90f
 #define DELTA_G_THRESHOLD        0.05f
 #define DELTA_THETA_THRESHOLD    5.00f
 
